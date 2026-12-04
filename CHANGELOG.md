@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Deletes inside the agent's workspace no longer stay blocked in longer commands.** The 0.3.2 check gave up on anything spanning several lines (a `python3 -c` script, a heredoc) and only covered commands classified as destructive, so `... && rm -rf /app/__pycache__` stayed blocked by the standard preset's `rm -rf /` rule. Commands are now split with quotes and heredocs respected, and the check applies to any blocked command. The rest of the command is still judged on its own, including the commands inside its heredocs, so `rm -rf /work/x && bash <<EOF` with `rm -rf ~` in the body stays blocked. Found on Terminal-Bench, where 5 of 6 blocks were the agent cleaning up its own folders.
+
 ## [0.3.3] - 2026-12-04
 
 ### Added

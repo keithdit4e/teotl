@@ -190,49 +190,141 @@ def inside_safe_zone(tool_name: str, args: dict[str, Any], zones: list[Path]) ->
 
 # Commands that delete the files named in their arguments
 _DELETE_COMMANDS = frozenset({"rm", "rmdir", "unlink"})
+_HEREDOC = re.compile(r"""<<-?\s*(['"]?)(\w+)\1""")
+
+
+def split_commands(command: str) -> list[tuple[str, bool]] | None:
+    """Split a shell command into its simple commands, respecting quotes and heredocs.
+
+    Splits on `&&`, `||`, `;`, `&` and newlines that aren't quoted. A pipeline stays
+    one part (flagged True). A heredoc's body stays with the command that reads it.
+    Returns None if the quoting doesn't close.
+    """
+    parts: list[tuple[str, bool]] = []
+    current: list[str] = []
+    piped = False
+    quote = ""
+    heredocs: list[str] = []
+    i, n = 0, len(command)
+
+    def finish() -> None:
+        nonlocal current, piped
+        text = "".join(current).strip()
+        if text:
+            parts.append((text, piped))
+        current, piped = [], False
+
+    while i < n:
+        c = command[i]
+        if quote:
+            current.append(c)
+            if c == "\\" and quote == '"' and i + 1 < n:
+                current.append(command[i + 1])
+                i += 1
+            elif c == quote:
+                quote = ""
+            i += 1
+            continue
+        if c == "\\" and i + 1 < n:
+            current.append(command[i : i + 2])
+            i += 2
+            continue
+        if c in "'\"":
+            quote = c
+            current.append(c)
+            i += 1
+            continue
+        if c == "<" and command.startswith("<<", i) and not command.startswith("<<<", i):
+            match = _HEREDOC.match(command, i)
+            if match:
+                heredocs.append(match.group(2))
+                current.append(match.group(0))
+                i = match.end()
+                continue
+        if c == "\n":
+            if heredocs:
+                # The body, up to each terminator line, belongs to this command
+                rest = command[i + 1 :].split("\n")
+                consumed = 0
+                for tag in heredocs:
+                    while consumed < len(rest) and rest[consumed].strip() != tag:
+                        consumed += 1
+                    if consumed == len(rest):
+                        return None  # unterminated heredoc
+                    consumed += 1
+                body = "\n".join(rest[:consumed])
+                current.append("\n" + body)
+                i += 1 + len(body)
+                heredocs = []
+                continue
+            finish()
+            i += 1
+            continue
+        two = command[i : i + 2]
+        if two in ("&&", "||"):
+            finish()
+            i += 2
+            continue
+        if c == ";":
+            finish()
+            i += 1
+            continue
+        if c == "&" and two != "&>" and (i == 0 or command[i - 1] not in "<>"):
+            finish()  # runs in the background; what follows is another command
+            i += 1
+            continue
+        if c == "|":
+            piped = True
+        current.append(c)
+        i += 1
+    if quote or heredocs:
+        return None
+    finish()
+    return parts
 
 
 def without_workspace_deletes(command: str, zones: list[Path], cwd: Path) -> str | None:
     """The command with its deletions inside the workspace taken out.
 
-    Returns the rest of the command (possibly ""), to be judged on its own, when
-    at least one part is a plain delete (`rm`, `rmdir`, `unlink`) and every such
-    part deletes only paths strictly inside a workspace folder, never the folder
-    itself. Returns None when that can't be shown: no workspace, a delete outside
-    it, or anything that can't be read statically ($(...), variables, several lines).
+    Returns the rest of the command (possibly ""), to be judged on its own, when at
+    least one part is a plain delete (`rm`, `rmdir`, `unlink`) and every such part
+    deletes only paths strictly inside a workspace folder, never the folder itself.
+    Returns None when that can't be shown: no workspace, a delete outside it, or a
+    delete whose paths can't be known statically ($VARS, $(...), backticks).
     """
-    if not zones:
+    if not zones or "$(" in command or "`" in command:
         return None
-    command = _strip_heredoc(command)
-    if "\n" in command.strip() or "$(" in command or "`" in command:
+    parts = split_commands(command)
+    if parts is None:
         return None
     cwd_now = cwd
     rest: list[str] = []
     removed = False
-    # Split on && || ; | and keep only the parts that aren't workspace deletes.
-    # A delete that is piped into, or feeds a pipe, isn't plain: keep it (and its block)
-    for segment in (s.strip() for s in re.split(r"&&|\|\||;", command)):
-        if not segment:
+    for segment, piped in parts:
+        first = segment.split(None, 1)[0]
+        name = Path(first).name
+        if name not in _DELETE_COMMANDS and name != "cd":
+            rest.append(segment)
             continue
         try:
             tokens = shlex.split(segment)
         except ValueError:
             return None
-        if not tokens:
-            continue
-        name = Path(tokens[0]).name
-        if name == "cd" and "|" not in segment:
+        if name == "cd":
+            # Follow plain `cd`s so relative paths resolve where the shell would be
+            if piped or len(tokens) > 2:
+                return None
             target = _resolve(tokens[1] if len(tokens) > 1 else "~", cwd_now)
             if target is None:
                 return None
             cwd_now = target
             rest.append(segment)
             continue
-        if name not in _DELETE_COMMANDS or "|" in segment:
-            rest.append(segment)
-            continue
+        # A delete that is piped into, or that redirects, isn't plain: keep its block
+        if piped or any(re.match(r"^\d?[<>]", arg) for arg in tokens[1:]):
+            return None
         paths = [arg for arg in tokens[1:] if not arg.startswith("-")]
-        if not paths or any(re.match(r"^\d?[<>]", arg) for arg in tokens[1:]):
+        if not paths:
             return None
         for raw in paths:
             path = _resolve(raw, cwd_now)
@@ -240,3 +332,26 @@ def without_workspace_deletes(command: str, zones: list[Path], cwd: Path) -> str
                 return None
         removed = True
     return " && ".join(rest) if removed else None
+
+
+def parts_to_judge(command: str) -> list[str]:
+    """The command, plus each command inside its heredoc bodies.
+
+    `bash <<'EOF' ... EOF` runs its body, which the classifier doesn't look into,
+    so whatever is left after taking workspace deletes out is judged with its
+    heredoc bodies as commands too.
+    """
+    judged = [command]
+    lines = command.split("\n")
+    i = 0
+    while i < len(lines):
+        tags = [m.group(2) for m in _HEREDOC.finditer(lines[i])]
+        i += 1
+        for tag in tags:
+            body = []
+            while i < len(lines) and lines[i].strip() != tag:
+                body.append(lines[i])
+                i += 1
+            i += 1
+            judged += [part for part, _ in split_commands("\n".join(body)) or []]
+    return judged

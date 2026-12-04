@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-04
+
 ### Added
 - **Terminal-Bench adapter** (`benchmarks/terminal_bench/`): runs a Teotl agent on Terminal-Bench 2.0 through Harbor, with guardrails on or off, plus a script to compare runs. Commands run in each task's container and go through Teotl's guardrails as local shell commands do. Harbor isn't a Teotl dependency.
 

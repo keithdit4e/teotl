@@ -30,6 +30,11 @@ class TestCatalog:
         for model in CLAUDE_MODELS:
             assert estimate_cost("anthropic", model, 1000, 1000) > 0
 
+    def test_current_haiku_is_priced(self):
+        # 1M input + 1M output tokens at $0.10 / $0.50
+        assert estimate_cost("anthropic", "claude-haiku-5-5", 1_000_000, 1_000_000) == 0.60
+        assert AnthropicProvider(model="claude-haiku-5-5", api_key="x").context_window == 1_000_000
+
     def test_context_window_from_catalog(self):
         assert AnthropicProvider(model="claude-sonnet-5-5", api_key="x").context_window == 1_000_000
         assert AnthropicProvider(model="claude-haiku-4-5", api_key="x").context_window == 200_000

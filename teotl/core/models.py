@@ -5,7 +5,7 @@ providers (context window), guardrails cost estimation, and the onboarding
 wizard (defaults).
 
 Prices are first-party API list prices in USD per million tokens (standard
-tier, shortest prompt band), as of September 2026. Unknown models still work;
+tier, shortest prompt band), as of November 2026. Unknown models still work;
 they just fall back to a conservative context window and no cost estimate.
 """
 
@@ -29,6 +29,7 @@ _200K = 200_000
 
 CLAUDE_MODELS: dict[str, ClaudeModel] = {
     # Current models
+    "claude-fable-5-2": ModelInfo(_1M, 8.00, 40.00),
     "claude-fable-5-1": ModelInfo(_1M, 10.00, 50.00),
     "claude-fable-5": ModelInfo(_1M, 10.00, 50.00),
     "claude-opus-5-5": ModelInfo(_1M, 4.00, 20.00),
@@ -39,6 +40,8 @@ CLAUDE_MODELS: dict[str, ClaudeModel] = {
     "claude-sonnet-5-5": ModelInfo(_1M, 2.00, 10.00),
     "claude-sonnet-5": ModelInfo(_1M, 2.00, 10.00),
     "claude-sonnet-4-6": ModelInfo(_1M, 3.00, 15.00),
+    # Haiku 5.5 prices prompts over 100K tokens higher ($0.50 / $2.50)
+    "claude-haiku-5-5": ModelInfo(_1M, 0.10, 0.50),
     "claude-haiku-4-5": ModelInfo(_200K, 1.00, 5.00),
     "claude-haiku-4-5-20251001": ModelInfo(_200K, 1.00, 5.00),
     # Legacy models (still served)

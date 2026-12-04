@@ -30,6 +30,7 @@ The demo plays back a scripted model so it's identical every time. The guardrail
 - **Multi-provider**: Anthropic Claude, OpenAI, Google Gemini, Ollama (local), or LiteLLM
 - **Your own tools and skills**: register Python functions as tools (with per-tool risk levels) and add `SKILL.md` skills with scripts; skills load on demand to keep prompts small
 - **Memory**: optional local vector memory with automatic context compaction
+- **Snapshots**: workspace files are copied before tool calls touch them, and the agent can restore them itself
 - **Harness artifacts**: `PLAN.md`, `PROGRESS.md`, state checkpoints, cost tracking, append-only audit log
 - **Credentials**: OS keyring, encrypted file, or AWS Secrets Manager storage
 - **CLI and dashboard**: interactive chat, onboarding wizard, and a web dashboard for monitoring agents
@@ -164,6 +165,8 @@ Built-in protections include:
 - **`approve`:** everything runs without asking. It warns loudly, and isn't recommended outside a sandbox.
 
 **An OS sandbox** is the second layer for code the guardrails can't see into. On macOS (`sandbox-exec`) and Linux (bubblewrap), unattended shell commands can only write inside the safe zone, can't read `~/.ssh` and other secrets, have no network, and don't get your API keys. Use `sandbox="on"` to sandbox every run and fail closed, or `sandbox="docker"` for a throwaway container. A **session** (`sandbox_session="agent"`, or a name for a Docker session that keeps its installs across days and can be stopped and restarted with `teotl sandbox`) keeps one sandboxed shell running between commands. See [OS sandbox](docs/GUARDRAILS.md#os-sandbox).
+
+**Snapshots** (`snapshots=True`, off by default) cover what guardrails can't judge: a command that looks harmless but changes data, such as opening a SQLite database, which folds its WAL file into it. Before the first tool call Teotl copies the safe zone folders, and before any call that names a file there (reads included), it copies that file with its companions (`x.db-wal`, `-shm`, `-journal`). The agent gets `list_snapshots` and `restore_snapshot` tools and is told the copies exist, so it can undo its own mistake. Copies go to `~/.teotl/snapshots`, or wherever you point a `Snapshots` object, which can also run the copies inside a container or on a remote host.
 
 Per-agent `rules` can allow specific commands or tools (for example `git push origin main`). See [Unattended runs](docs/GUARDRAILS.md#unattended-runs).
 

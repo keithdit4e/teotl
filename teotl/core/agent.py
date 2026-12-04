@@ -112,6 +112,9 @@ class Agent:
         sandbox_session: str | None = None,
         sandbox_idle_minutes: int = 240,
         sandbox_root: bool = False,
+        # Copy workspace files before tool calls touch them (see teotl/primitives/snapshots.py):
+        # True for the safe zone folders, a list of folders, or a Snapshots object
+        snapshots: bool | list[str | Path] | Any = False,
         # Tools from MCP servers (see teotl/primitives/integrations/mcp_bridge.py)
         mcp_servers: Any = None,
         mcp_mode: str = "compact",
@@ -158,6 +161,7 @@ class Agent:
         self._mcp_tool_names: set[str] = set()  # tools registered from MCP (full mode)
         self._init_memory(memory)
         self._init_skills(skills)
+        self._init_snapshots(snapshots)
 
         # Harness components (optional, for production safety)
         self.cost_tracker = cost_tracker
@@ -234,6 +238,39 @@ class Agent:
             **session,
         )
         self.sandbox = self.os_sandbox.mode
+
+    def _init_snapshots(self, snapshots: Any) -> None:
+        """Copy workspace files before tool calls touch them, and add the restore tools."""
+        from teotl.primitives.snapshots import Snapshots
+
+        self.snapshots: Snapshots | None = None
+        if snapshots is None or snapshots is False:
+            return
+        if isinstance(snapshots, Snapshots):
+            self.snapshots = snapshots
+        else:
+            from pathlib import Path
+
+            from teotl.core.paths import teotl_home
+            from teotl.primitives.guardrails.unattended import resolve_safe_zone
+
+            folders = self._zone_folders if snapshots is True else resolve_safe_zone(snapshots)
+            if not folders:
+                raise ValueError("snapshots=True needs a safe zone folder to snapshot")
+            store = teotl_home() / "snapshots" / ulid.new().str
+            self.snapshots = Snapshots(
+                [str(f) for f in folders], str(store), cwd=str(Path.cwd().resolve())
+            )
+        if self.snapshots.audit is None and self.guardrails is not None:
+            self.snapshots.audit = self._audit_snapshot
+        self.snapshots.attach(self)
+
+    def _audit_snapshot(self, event: str, path: str, detail: str) -> None:
+        from teotl.core.types import Action, ActionType, RiskLevel
+
+        if self.guardrails is not None:
+            action = Action(type=ActionType.WRITE, target=path, risk=RiskLevel.LOW)
+            self.guardrails.audit.log(action, event, detail)
 
     def _init_memory(self, memory: Any | None) -> None:
         """Initialize memory system if available."""
@@ -1074,6 +1111,10 @@ class Agent:
         workspace_context = self._build_workspace_context()
         if workspace_context:
             parts.append(workspace_context)
+
+        snapshots = getattr(self, "snapshots", None)
+        if snapshots is not None:
+            parts.append(snapshots.instructions())
 
         # Skill descriptions (always in context, ~50 tokens each)
         if self.skills:

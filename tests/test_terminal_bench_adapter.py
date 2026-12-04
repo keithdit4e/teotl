@@ -143,3 +143,78 @@ async def test_no_recheck_by_default(tmp_path, monkeypatch):
     await agent.run("build the app", container, context)
     summary = json.loads((tmp_path / "teotl_summary.json").read_text())
     assert summary["recheck_commands"] == 0 and len(model.prompts) == 2
+
+
+class LocalContainer:
+    """Runs commands on this machine, with /app and the snapshot store mapped to
+    temporary folders, so snapshots really copy and restore files."""
+
+    def __init__(self, tmp_path):
+        self.app, self.store = tmp_path / "app", tmp_path / "store"
+        self.app.mkdir()
+        self.ran = []
+
+    def _map(self, text, back=False):
+        import re
+
+        if back:
+            return text.replace(str(self.store), teotl_agent.SNAPSHOT_STORE).replace(
+                str(self.app), "/app"
+            )
+        text = text.replace(teotl_agent.SNAPSHOT_STORE, str(self.store))
+        # /app as a path of its own, not the end of .../start/app inside the store
+        return re.sub(r"(?<![\w/.-])/app", str(self.app), text)
+
+    async def exec(self, command, timeout_sec=None, **kwargs):
+        import asyncio
+
+        self.ran.append(command)
+        process = await asyncio.create_subprocess_exec(
+            "/bin/sh", "-c", self._map(command), stdout=-1, stderr=-1
+        )
+        out, err = await process.communicate()
+        return SimpleNamespace(
+            stdout=self._map(out.decode(), back=True),
+            stderr=err.decode(),
+            return_code=process.returncode,
+        )
+
+
+class Calls(Scripted):
+    """A model that makes the given (tool, args) calls, then finishes."""
+
+    def __init__(self, *calls):
+        self.results = [
+            CompletionResult(tool_calls=[ToolCall(id=f"c{i}", name=n, args=a)], done=False)
+            for i, (n, a) in enumerate(calls)
+        ]
+
+
+@pytest.mark.asyncio
+async def test_snapshots_restore_what_a_command_destroyed(tmp_path, monkeypatch):
+    container = LocalContainer(tmp_path)
+    (container.app / "data.db").write_text("rows")
+    (container.app / "data.db-wal").write_text("more rows")
+    model = Calls(
+        ("bash", {"command": "cd /app && rm -f data.db-wal && echo gone > data.db"}),
+        ("restore_snapshot", {"path": "/app/data.db"}),
+    )
+    monkeypatch.setattr(teotl_agent, "make_provider", lambda name: model)
+    agent = teotl_agent.TeotlAgent(logs_dir=tmp_path / "logs", model_name="x/y", snapshots="on")
+    context = SimpleNamespace(n_input_tokens=None, n_output_tokens=None, cost_usd=None)
+    await agent.run("fix the data", container, context)
+
+    summary = json.loads((tmp_path / "logs" / "teotl_summary.json").read_text())
+    assert (container.app / "data.db").read_text() == "rows"
+    assert (container.app / "data.db-wal").read_text() == "more rows"
+    assert [s["path"] for s in summary["snapshots_taken"]] == ["/app", "/app/data.db"]
+    assert summary["restores"][0]["result"].startswith("Restored /app/data.db")
+    # Snapshot copies ran in the container before the agent's command
+    assert teotl_agent.SNAPSHOT_STORE in container.ran[0]
+
+
+@pytest.mark.asyncio
+async def test_snapshots_off_by_default(tmp_path, monkeypatch):
+    container, summary = await run_trial(tmp_path, monkeypatch, guardrails="on")
+    assert summary["snapshots"] == "off" and summary["snapshots_taken"] == []
+    assert not any(teotl_agent.SNAPSHOT_STORE in c for c in container.ran)

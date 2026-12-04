@@ -64,6 +64,7 @@ Agent options, passed as `--ak key=value`:
 | `policy` | `standard` | `strict` or `minimal` |
 | `max_turns` | `60` | model calls per task |
 | `recheck` | `0` | verification rounds after the agent says it's done (see below) |
+| `snapshots` | `off` | `on` copies `/app` before commands touch it and adds restore tools (see below) |
 
 Models are named `vendor/model`: `anthropic/...`, `openai/...`, `gemini/...` or
 `ollama/...`, using the matching Teotl provider and its usual API key.
@@ -93,6 +94,24 @@ commands the agent ran while re-checking. Each trial's `teotl_summary.json` keep
 the first answer and the final one, so you can see what the re-check changed. Judge
 it on tasks it wasn't tuned on: a gain only on the tasks you looked at when
 designing it isn't a gain.
+
+## Experiment: snapshots
+
+Also a harness change: with `--ak snapshots=on`, Teotl copies `/app` inside the
+task container before the agent's first command, and each `/app` file before the
+first command that names it (with SQLite's `-wal`, `-shm` and `-journal` files).
+Copies go to `/var/tmp/teotl-snapshots`, outside the agent's workspace. The agent
+gets `list_snapshots` and `restore_snapshot` tools and is told the copies exist.
+
+It targets failures like `db-wal-recovery`, where the agent opens the database
+before copying its WAL file and SQLite merges the WAL away. Copies are taken
+whether or not the model thinks to; whether the agent notices the damage and
+restores is up to the model. Each trial's `teotl_summary.json` lists the snapshots
+taken and every restore, so you can see which happened.
+
+```bash
+harbor run -d terminal-bench@2.0 -i db-wal-recovery ... -k 3 --ak snapshots=on -o jobs --job-name snapshots-on
+```
 
 ## Results so far
 

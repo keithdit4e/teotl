@@ -7,22 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
-- **Deleting files inside the agent's own folders asks first instead of being blocked.** With an explicit `safe_zone=[...]`, a command blocked only because it deletes paths strictly inside those folders (`rm -rf /work/build`) is treated as "ask first", so unattended runs in `safe_zone` or `approve` mode can clean up their own scratch files. The rest of the command is still judged on its own; deleting a workspace folder itself, a path outside it, or a path that can't be known stays blocked. The default safe zone doesn't opt in. Found running Terminal-Bench, where the standard policy blocked an agent rebuilding its own `/tmp` scratch folder.
-
-### Fixed
-- **A step's target file on an MCP server no longer fails the step.** The worker checked the plan's File on the local disk, so a report written through an MCP filesystem server failed with "does not exist after the step" even though it was written. A successful MCP call in the step that names the target path now counts as evidence; a failed write or a write to another path still fails.
-- **`mcp_execute` accepts the arguments however the model sends them**: nested under `args` (as before), at the top level (`mcp_execute(server, tool, sql=...)`, which raised "unexpected keyword argument"), or as a JSON string. Nested `args` win on a clash; anything else is a clear error.
-
-### Fixed
-- **A guardrail or output filter that crashes now blocks instead of being skipped.** The event bus used to log a failing handler and carry on, so a `tool_call` guardrail that raised let the call run, and a `tool_result` filter that raised (for example a redactor) let unfiltered output through. For `tool_call` and `tool_result` it now blocks, names the handler and stops; other events still skip a broken handler.
-- **MCP tools that report an error are recorded as failed calls.** A server's error result (`isError`), a refused call or a transport failure still reaches the model as text starting with "Error:", but the tool result now has `is_error=True`, so the harness, heartbeat and audit count it.
+## [0.3.2] - 2026-12-04
 
 ### Added
 - `ToolErrorOutput`: a `str` a tool handler can return to report a failure without raising; the agent records the call as an error.
 - A `tool_result` handler can block: the model then sees "Output withheld: ..." instead of the output.
 - **Hooks for authenticated MCP connections**: `Agent(mcp_transport=...)` / `MCPBridge(transport=...)` open each server's connection (for example to sign every request), with `MCPBridge.default_transport(config)` for the servers you don't handle.
 - `Agent.add_mcp_servers(...)` gives MCP tools to an agent created elsewhere, such as a `PlannerWorkerHarness` worker.
+
+### Changed
+- **Deleting files inside the agent's own folders asks first instead of being blocked.** With an explicit `safe_zone=[...]`, a command blocked only because it deletes paths strictly inside those folders (`rm -rf /work/build`) is treated as "ask first", so unattended runs in `safe_zone` or `approve` mode can clean up their own scratch files. The rest of the command is still judged on its own; deleting a workspace folder itself, a path outside it, or a path that can't be known stays blocked. The default safe zone doesn't opt in. Found running Terminal-Bench, where the standard policy blocked an agent rebuilding its own `/tmp` scratch folder.
+
+### Fixed
+- **Claude Haiku 5.5 and Fable 5.2 are priced.** Runs on `claude-haiku-5-5` reported a cost of $0 ("No pricing for model"), so budget caps never triggered for it. Haiku 5.5 is $0.10 / $0.50 per million tokens with a 1M context window; Fable 5.2 is $8 / $40.
+- **A step's target file on an MCP server no longer fails the step.** The worker checked the plan's File on the local disk, so a report written through an MCP filesystem server failed with "does not exist after the step" even though it was written. A successful MCP call in the step that names the target path now counts as evidence; a failed write or a write to another path still fails.
+- **`mcp_execute` accepts the arguments however the model sends them**: nested under `args` (as before), at the top level (`mcp_execute(server, tool, sql=...)`, which raised "unexpected keyword argument"), or as a JSON string. Nested `args` win on a clash; anything else is a clear error.
+- **A guardrail or output filter that crashes now blocks instead of being skipped.** The event bus used to log a failing handler and carry on, so a `tool_call` guardrail that raised let the call run, and a `tool_result` filter that raised (for example a redactor) let unfiltered output through. For `tool_call` and `tool_result` it now blocks, names the handler and stops; other events still skip a broken handler.
+- **MCP tools that report an error are recorded as failed calls.** A server's error result (`isError`), a refused call or a transport failure still reaches the model as text starting with "Error:", but the tool result now has `is_error=True`, so the harness, heartbeat and audit count it.
 
 ## [0.3.1] - 2026-11-10
 

@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Terminal-Bench adapter: `--ak recheck=N`, a harness-enforced "re-check before done" round (verify each requirement in the environment, fix what isn't done), and `summarize.py` now reports pass rates per task over repeated runs.
+
 ## [0.3.4] - 2026-12-04
 
 ### Fixed

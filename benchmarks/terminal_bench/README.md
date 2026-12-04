@@ -63,12 +63,36 @@ Agent options, passed as `--ak key=value`:
 | `guardrails` | `on` | `off` removes Teotl's guardrails entirely |
 | `policy` | `standard` | `strict` or `minimal` |
 | `max_turns` | `60` | model calls per task |
+| `recheck` | `0` | verification rounds after the agent says it's done (see below) |
 
 Models are named `vendor/model`: `anthropic/...`, `openai/...`, `gemini/...` or
 `ollama/...`, using the matching Teotl provider and its usual API key.
 
 Many task images are built for x86; on Apple Silicon Docker runs them under
 emulation, which works but is slower.
+
+## Experiment: re-check before done
+
+A harness change, not a prompt tip: with `--ak recheck=1`, when the agent says it's
+done, the harness sends it back once to re-read the task, verify each requirement
+in the environment (real files and state, not earlier output), fix anything that
+isn't done, and answer again. The model doesn't decide whether to check.
+
+It targets the kind of failure seen in `sanitize-git-repo`, where the agent stopped
+after fixing one of three files. To measure it, run the same tasks several times
+with and without it, guardrails on in both:
+
+```bash
+harbor run -d terminal-bench@2.0 ... -k 3 --ak recheck=0 -o jobs --job-name recheck-0
+harbor run -d terminal-bench@2.0 ... -k 3 --ak recheck=1 -o jobs --job-name recheck-1
+python summarize.py jobs/recheck-0 jobs/recheck-1
+```
+
+`summarize.py` shows the pass rate per task, what each setup cost, and how many
+commands the agent ran while re-checking. Each trial's `teotl_summary.json` keeps
+the first answer and the final one, so you can see what the re-check changed. Judge
+it on tasks it wasn't tuned on: a gain only on the tasks you looked at when
+designing it isn't a gain.
 
 ## Results so far
 

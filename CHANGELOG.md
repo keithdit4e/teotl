@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Terminal-Bench adapter** (`benchmarks/terminal_bench/`): runs a Teotl agent on Terminal-Bench 2.0 through Harbor, with guardrails on or off, plus a script to compare runs. Commands run in each task's container and go through Teotl's guardrails as local shell commands do. Harbor isn't a Teotl dependency.
+
+### Fixed
+- **`EventBus.off()` now removes method handlers.** It compared with `is`, but each `obj.method` access makes a new bound-method object, so a handler registered as a method was never removed. Guardrails couldn't be switched off on an agent, and the built-in `undo` and `audit` extensions stayed hooked in after being deactivated.
+
 ## [0.3.2] - 2026-12-04
 
 ### Added

@@ -7,7 +7,11 @@ import pytest
 
 from teotl.core.agent import Agent
 from teotl.core.types import CompletionResult, ToolCall
-from teotl.primitives.guardrails.unattended import inside_safe_zone, resolve_safe_zone
+from teotl.primitives.guardrails.unattended import (
+    inside_safe_zone,
+    resolve_safe_zone,
+    without_workspace_deletes,
+)
 
 
 @pytest.fixture
@@ -285,3 +289,64 @@ async def test_inline_code_is_refused_unattended(project):
     assert ran == ["pytest -q"]
     assert (project.parent / "elsewhere" / "important.txt").exists()
     assert all("no one is watching" in err for _, _, err in outcome(response)[:2])
+
+
+class TestWorkspaceDeletes:
+    """Deleting inside the agent's own folders (an explicit safe_zone) asks first."""
+
+    @pytest.mark.parametrize(
+        "command,rest",
+        [
+            ("rm -rf {p}/build", ""),
+            ("rm -rf {p}/build && mkdir -p {p}/build", "mkdir -p {p}/build"),
+            ("cd {p} && rm -rf build && ls", "cd {p} && ls"),
+            ("rm -rf {p}/build/*; od -c {p}/notes.txt", "od -c {p}/notes.txt"),
+        ],
+    )
+    def test_deletes_inside_are_taken_out(self, project, command, rest):
+        p = project.resolve()
+        got = without_workspace_deletes(command.format(p=p), [p], p)
+        assert got == rest.format(p=p)
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "rm -rf {p}",  # the workspace itself
+            "rm -rf {p}/..",
+            "rm -rf {p}/../elsewhere",
+            "rm -rf {p}/build {p}/../elsewhere",  # one path outside
+            "rm -rf $DIR/build",  # can't be known
+            "rm -rf $(cat list)",
+            "find {p} -name x | xargs rm",  # not a plain delete
+            "ls {p}",  # nothing deleted
+        ],
+    )
+    def test_anything_else_is_left_alone(self, project, command):
+        p = project.resolve()
+        assert without_workspace_deletes(command.format(p=p), [p], p) is None
+
+    def test_no_workspace_means_no_change(self, project):
+        p = project.resolve()
+        assert without_workspace_deletes(f"rm -rf {p}/build", [], p) is None
+
+    @pytest.mark.asyncio
+    async def test_blocked_delete_inside_workspace_runs(self, project):
+        p = project.resolve()
+        agent, ran = agent_with(
+            bash(f"rm -rf {p}/build && printf x > {p}/notes.txt"),  # inside: asks, approved
+            bash(f"rm -rf {p}"),  # the workspace itself: still blocked
+            bash(f"rm -rf {p}/../elsewhere"),  # outside: still blocked
+            bash(f"rm -rf {p}/build && rm -rf ~"),  # the rest is blocked: still blocked
+            safe_zone=[project],
+            unattended="approve",
+        )
+        response = await agent.run("clean up")
+        assert ran == [f"rm -rf {p}/build && printf x > {p}/notes.txt"]
+        assert all("blocked" in err for _, _, err in outcome(response)[1:])
+
+    @pytest.mark.asyncio
+    async def test_default_safe_zone_does_not_unblock(self, project):
+        p = project.resolve()
+        agent, ran = agent_with(bash(f"rm -rf {p}/build"), unattended="approve")
+        await agent.run("clean up")
+        assert ran == []

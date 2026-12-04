@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Deleting files inside the agent's own folders asks first instead of being blocked.** With an explicit `safe_zone=[...]`, a command blocked only because it deletes paths strictly inside those folders (`rm -rf /work/build`) is treated as "ask first", so unattended runs in `safe_zone` or `approve` mode can clean up their own scratch files. The rest of the command is still judged on its own; deleting a workspace folder itself, a path outside it, or a path that can't be known stays blocked. The default safe zone doesn't opt in. Found running Terminal-Bench, where the standard policy blocked an agent rebuilding its own `/tmp` scratch folder.
+
 ### Fixed
 - **A step's target file on an MCP server no longer fails the step.** The worker checked the plan's File on the local disk, so a report written through an MCP filesystem server failed with "does not exist after the step" even though it was written. A successful MCP call in the step that names the target path now counts as evidence; a failed write or a write to another path still fails.
 - **`mcp_execute` accepts the arguments however the model sends them**: nested under `args` (as before), at the top level (`mcp_execute(server, tool, sql=...)`, which raised "unexpected keyword argument"), or as a JSON string. Nested `args` win on a clash; anything else is a clear error.

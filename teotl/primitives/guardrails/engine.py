@@ -10,8 +10,16 @@ from pathlib import Path
 from typing import Any
 
 from teotl.core.paths import teotl_home
-from teotl.core.types import UI, Action, Decision, EventResult, RiskLevel, ToolCall
-from teotl.primitives.guardrails.classifier import classify
+from teotl.core.types import (
+    UI,
+    Action,
+    ActionType,
+    Decision,
+    EventResult,
+    RiskLevel,
+    ToolCall,
+)
+from teotl.primitives.guardrails.classifier import classify, classify_bash
 from teotl.primitives.guardrails.policy import Policy
 from teotl.primitives.guardrails.trust import TrustTracker
 
@@ -77,6 +85,9 @@ class GuardrailEngine:
         # Unattended behavior (no one to ask): "safe_zone", "refuse" or "approve"
         self.unattended_mode = "safe_zone"
         self.safe_zone: list[Path] = []
+        # The agent's own folders (an explicit safe_zone=[...]): deleting files
+        # strictly inside them asks first instead of being blocked
+        self.workspace: list[Path] = []
         # Per-agent rules: {"commands": {"allow": [...], "block": [...]},
         #                   "tools": {"name": "allow" | "block"}}
         self.rules: dict[str, Any] = {}
@@ -120,6 +131,9 @@ class GuardrailEngine:
             decision = Decision.BLOCK
         elif rule == Decision.ALLOW and decision == Decision.CONFIRM:
             decision = Decision.ALLOW
+
+        if decision == Decision.BLOCK and rule != Decision.BLOCK:
+            decision = self._workspace_delete_decision(tool_call, action, decision)
 
         # MCP tools the inventory blocks, or holds because they are new or changed:
         # a held tool always asks first; allow rules and trust don't apply to it
@@ -221,6 +235,31 @@ class GuardrailEngine:
             if any(fnmatch(command, p) for p in commands.get("allow", [])):
                 return Decision.ALLOW
         return None
+
+    def _workspace_delete_decision(
+        self, tool_call: ToolCall, action: Action, decision: Decision
+    ) -> Decision:
+        """A blocked command whose deletions are all inside the workspace asks first.
+
+        The deletions are taken out and the rest of the command is judged on its
+        own, so anything else in it that is blocked stays blocked.
+        """
+        if (
+            tool_call.name != "bash"
+            or not self.workspace
+            or action.type != ActionType.DESTRUCTIVE
+        ):
+            return decision
+        from teotl.primitives.guardrails.unattended import without_workspace_deletes
+
+        command = str(tool_call.args.get("command", ""))
+        rest = without_workspace_deletes(command, self.workspace, Path.cwd().resolve())
+        if rest is None:
+            return decision
+        if rest and self.policy.decide(classify_bash(rest)) == Decision.BLOCK:
+            return decision
+        logger.debug(f"Deletes inside the workspace, asking first: {command[:80]}")
+        return Decision.CONFIRM
 
     def _tool_names(self, tool_call: ToolCall, action: Action) -> set[str]:
         """Every name this call's tool goes by (MCP tools: also `server.tool`)."""

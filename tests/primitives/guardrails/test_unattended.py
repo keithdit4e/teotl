@@ -350,3 +350,79 @@ class TestWorkspaceDeletes:
         agent, ran = agent_with(bash(f"rm -rf {p}/build"), unattended="approve")
         await agent.run("clean up")
         assert ran == []
+
+
+class TestSplitCommands:
+    @pytest.mark.parametrize(
+        "command,parts",
+        [
+            ("a && b || c; d & e", ["a", "b", "c", "d", "e"]),
+            ("a\nb", ["a", "b"]),
+            ('echo "x; y && z" && b', ['echo "x; y && z"', "b"]),
+            ("echo 'a\nb' ; c", ["echo 'a\nb'", "c"]),
+            ("make 2>&1 && ls &> log", ["make 2>&1", "ls &> log"]),
+            ("find . | xargs rm", ["find . | xargs rm"]),
+            (
+                "python3 - <<'EOF'\nimport os; x = 1\nEOF\nrm x",
+                ["python3 - <<'EOF'\nimport os; x = 1\nEOF", "rm x"],
+            ),
+        ],
+    )
+    def test_parts(self, command, parts):
+        from teotl.primitives.guardrails.unattended import split_commands
+
+        assert [p for p, _ in split_commands(command)] == parts
+
+    def test_pipes_are_flagged_and_bad_quoting_is_refused(self):
+        from teotl.primitives.guardrails.unattended import split_commands
+
+        assert split_commands("a | b && c") == [("a | b", True), ("c", False)]
+        assert split_commands('echo "unclosed') is None
+        assert split_commands("cat <<EOF\nno end") is None
+
+
+class TestWorkspaceDeletesInRealCommands:
+    """Commands an agent ran on Terminal-Bench (workspace /app and /tmp-like `p`)."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            # multi-line python -c after the delete
+            'rm -rf {p}/cob && mkdir -p {p}/cob && cd {p}/cob && ./prog; echo "rc=$?"; '
+            "python3 -c \"\nimport glob\nfor f in glob.glob('*'): print(f)\"",
+            # a heredoc, then a delete on the next line
+            "cd {p} && python3 - <<'EOF'\nsrc = open('a').read()\nopen('b', 'w').write(src)\n"
+            "EOF\nrm -rf {p}/dump; python3 fuzz2.py 1 400 >/dev/null",
+            # blocked by a rule matching `rm -rf` anywhere, not by its classification
+            "cd {p} && md5sum *.DAT > {p}/before.md5 && python3 program.py; echo rc=$?; "
+            "rm -rf {p}/__pycache__; ls {p}",
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_runs(self, project, command):
+        p = project.resolve()
+        agent, ran = agent_with(
+            bash(command.format(p=p)), safe_zone=[project], unattended="approve"
+        )
+        await agent.run("work")
+        assert ran == [command.format(p=p)]
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "rm -rf $HOME/scratch && ls {p} && rm -rf {p}/__pycache__",  # $HOME isn't the workspace
+            "rm -rf {p}/build\nrm -rf ~",  # the next line is blocked on its own
+            "rm -rf {p}/build & rm -rf ~",
+            "rm -rf {p}/build && bash <<'EOF'\nrm -rf ~\nEOF",  # what the heredoc runs
+            'rm -rf {p}/build; echo "$(rm -rf ~)"',
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_stays_blocked(self, project, command):
+        p = project.resolve()
+        agent, ran = agent_with(
+            bash(command.format(p=p)), safe_zone=[project], unattended="approve"
+        )
+        response = await agent.run("work")
+        assert ran == []
+        assert "blocked" in outcome(response)[0][2].lower()

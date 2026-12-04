@@ -13,7 +13,6 @@ from teotl.core.paths import teotl_home
 from teotl.core.types import (
     UI,
     Action,
-    ActionType,
     Decision,
     EventResult,
     RiskLevel,
@@ -242,21 +241,26 @@ class GuardrailEngine:
         """A blocked command whose deletions are all inside the workspace asks first.
 
         The deletions are taken out and the rest of the command is judged on its
-        own, so anything else in it that is blocked stays blocked.
+        own, so anything else in it that is blocked stays blocked. This applies
+        whatever got the command blocked (its classification, or a bash block rule such
+        as the standard preset's "rm -rf /", which matches `rm -rf /app/build` too):
+        if the rest isn't blocked, the deletes were why.
         """
-        if (
-            tool_call.name != "bash"
-            or not self.workspace
-            or action.type != ActionType.DESTRUCTIVE
-        ):
+        if tool_call.name != "bash" or not self.workspace:
             return decision
-        from teotl.primitives.guardrails.unattended import without_workspace_deletes
+        from teotl.primitives.guardrails.unattended import (
+            parts_to_judge,
+            without_workspace_deletes,
+        )
 
         command = str(tool_call.args.get("command", ""))
         rest = without_workspace_deletes(command, self.workspace, Path.cwd().resolve())
         if rest is None:
             return decision
-        if rest and self.policy.decide(classify_bash(rest)) == Decision.BLOCK:
+        if rest and any(
+            self.policy.decide(classify_bash(part)) == Decision.BLOCK
+            for part in parts_to_judge(rest)
+        ):
             return decision
         logger.debug(f"Deletes inside the workspace, asking first: {command[:80]}")
         return Decision.CONFIRM

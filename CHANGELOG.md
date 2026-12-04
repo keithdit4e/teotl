@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Snapshots** (`Agent(snapshots=True)`, or a list of folders, or a `Snapshots` object): Teotl copies the workspace folders before the agent's first tool call, and each workspace file a tool call names before that call runs, the first time one does, with its companion files (`x.db-wal`, `-shm`, `-journal`). Reads count, because opening a file can change it. The agent gets `list_snapshots` and `restore_snapshot` tools and a line in its instructions; restores only write inside the workspace folders. Copies are made with shell commands, on this machine by default or wherever the agent's commands run when you pass a runner. Off by default. Prompted by Terminal-Bench's db-wal-recovery, where the agent loses data by opening the database before copying its WAL.
+- Terminal-Bench adapter: `--ak snapshots=on` copies `/app` inside the task container and records snapshots and restores in each trial's summary.
 - Terminal-Bench adapter: `--ak recheck=N`, a harness-enforced "re-check before done" round (verify each requirement in the environment, fix what isn't done), and `summarize.py` now reports pass rates per task over repeated runs.
 
 ## [0.3.4] - 2026-12-04

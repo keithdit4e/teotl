@@ -20,10 +20,14 @@ Agent options (--ak key=value):
     policy      Teotl policy: "standard" (default), "strict" or "minimal"
     max_turns   model calls per task (default 60)
     recheck     verification rounds after the agent says it's done (default 0)
+    snapshots   "off" (default) or "on": copy /app before the first command and each
+                file before a command first names it, and give the agent
+                list_snapshots / restore_snapshot tools (teotl.primitives.snapshots)
 
 recheck is a harness change being measured: when the agent finishes, the harness
 sends it back to verify its work against the task, in the environment, and fix what
 isn't done. The model doesn't decide whether to check; the harness makes it.
+snapshots is another: the copies are taken whether or not the model thinks to.
 """
 
 from __future__ import annotations
@@ -48,6 +52,8 @@ MAX_OUTPUT = 20_000  # characters of command output returned to the model
 COMMAND_TIMEOUT = 600  # seconds per command
 WORKSPACE = ["/app", "/tmp"]  # where Terminal-Bench tasks work, and scratch space
 DEFAULT_MODEL = "anthropic/claude-haiku-5-5"
+SNAPSHOT_FOLDERS = ["/app"]  # the task folder (not /tmp: that's scratch space)
+SNAPSHOT_STORE = "/var/tmp/teotl-snapshots"  # in the container, outside the workspace
 
 RECHECK = """Before you finish, check your work.
 
@@ -96,6 +102,9 @@ class TeotlAgent(BaseAgent):
         self.policy = str(kwargs.pop("policy", "standard"))
         self.max_turns = int(kwargs.pop("max_turns", 60))
         self.recheck = int(kwargs.pop("recheck", 0))
+        self.snapshots = str(kwargs.pop("snapshots", "off")).lower()
+        if self.snapshots not in ("on", "off"):
+            raise ValueError(f"snapshots must be 'on' or 'off', not {self.snapshots!r}")
         super().__init__(*args, **kwargs)
 
     @staticmethod
@@ -110,7 +119,7 @@ class TeotlAgent(BaseAgent):
     async def setup(self, environment: BaseEnvironment) -> None:
         pass
 
-    def build_agent(self) -> Any:
+    def build_agent(self, environment: BaseEnvironment | None = None) -> Any:
         """The Teotl agent for one trial (its bash tool is registered in run())."""
         from teotl import Agent
 
@@ -138,12 +147,24 @@ class TeotlAgent(BaseAgent):
             # stayed on. Refuse to run a comparison that isn't one.
             if agent.events.has_handlers("tool_call"):
                 raise RuntimeError("guardrails=off needs Teotl 0.3.3 or later")
+        if self.snapshots == "on" and environment is not None:
+            # Attached after the guardrails check above, which counts tool_call hooks
+            from teotl.primitives.snapshots import Snapshots
+
+            async def run_in_container(script: str) -> tuple[int, str]:
+                result = await environment.exec(script, timeout_sec=COMMAND_TIMEOUT)
+                return result.return_code, (result.stdout or "") + (result.stderr or "")
+
+            agent.snapshots = Snapshots(
+                SNAPSHOT_FOLDERS, SNAPSHOT_STORE, run=run_in_container, cwd="/app"
+            )
+            agent.snapshots.attach(agent)
         return agent
 
     async def run(
         self, instruction: str, environment: BaseEnvironment, context: AgentContext
     ) -> None:
-        agent = self.build_agent()
+        agent = self.build_agent(environment)
         commands: list[dict] = []
 
         async def bash(command: str) -> str:
@@ -190,6 +211,17 @@ class TeotlAgent(BaseAgent):
             "guardrails": self.guardrails,
             "policy": self.policy,
             "recheck": self.recheck,
+            "snapshots": self.snapshots,
+            "snapshots_taken": [
+                {"path": c.path, "before": c.reason}
+                for c in (agent.snapshots.copies if agent.snapshots else [])
+            ],
+            "snapshots_skipped": agent.snapshots.skipped if agent.snapshots else [],
+            "restores": [
+                {"call": call.args, "result": (result.output or result.error or "")[:300]}
+                for call, result in zip(calls, results, strict=False)
+                if call.name == "restore_snapshot"
+            ],
             "tool_calls": len(calls),
             "commands": commands,
             # Commands run during the verification rounds (0 when recheck=0)

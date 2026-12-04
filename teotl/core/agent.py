@@ -218,6 +218,8 @@ class Agent:
         if self.guardrails is not None:
             self.guardrails.unattended_mode = mode
             self.guardrails.safe_zone = self.safe_zone
+            # Only folders the caller named, not the default (the starting folder)
+            self.guardrails.workspace = self._zone_folders if safe_zone else []
             self.guardrails.rules = dict(rules or {})
 
     def _init_sandbox(self, mode: str, network: bool, image: str | None, **session: Any) -> None:

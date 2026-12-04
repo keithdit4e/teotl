@@ -186,3 +186,57 @@ def inside_safe_zone(tool_name: str, args: dict[str, Any], zones: list[Path]) ->
             return (False, f"{path} is outside the safe zone")
         return (True, "")
     return (False, f"`{tool_name}` isn't a file operation")
+
+
+# Commands that delete the files named in their arguments
+_DELETE_COMMANDS = frozenset({"rm", "rmdir", "unlink"})
+
+
+def without_workspace_deletes(command: str, zones: list[Path], cwd: Path) -> str | None:
+    """The command with its deletions inside the workspace taken out.
+
+    Returns the rest of the command (possibly ""), to be judged on its own, when
+    at least one part is a plain delete (`rm`, `rmdir`, `unlink`) and every such
+    part deletes only paths strictly inside a workspace folder, never the folder
+    itself. Returns None when that can't be shown: no workspace, a delete outside
+    it, or anything that can't be read statically ($(...), variables, several lines).
+    """
+    if not zones:
+        return None
+    command = _strip_heredoc(command)
+    if "\n" in command.strip() or "$(" in command or "`" in command:
+        return None
+    cwd_now = cwd
+    rest: list[str] = []
+    removed = False
+    # Split on && || ; | and keep only the parts that aren't workspace deletes.
+    # A delete that is piped into, or feeds a pipe, isn't plain: keep it (and its block)
+    for segment in (s.strip() for s in re.split(r"&&|\|\||;", command)):
+        if not segment:
+            continue
+        try:
+            tokens = shlex.split(segment)
+        except ValueError:
+            return None
+        if not tokens:
+            continue
+        name = Path(tokens[0]).name
+        if name == "cd" and "|" not in segment:
+            target = _resolve(tokens[1] if len(tokens) > 1 else "~", cwd_now)
+            if target is None:
+                return None
+            cwd_now = target
+            rest.append(segment)
+            continue
+        if name not in _DELETE_COMMANDS or "|" in segment:
+            rest.append(segment)
+            continue
+        paths = [arg for arg in tokens[1:] if not arg.startswith("-")]
+        if not paths or any(re.match(r"^\d?[<>]", arg) for arg in tokens[1:]):
+            return None
+        for raw in paths:
+            path = _resolve(raw, cwd_now)
+            if path is None or not any(path != z and path.is_relative_to(z) for z in zones):
+                return None
+        removed = True
+    return " && ".join(rest) if removed else None

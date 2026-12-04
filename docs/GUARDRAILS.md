@@ -517,6 +517,8 @@ When a person is watching (`teotl chat`, or a `ui=` you pass to `agent.run()`), 
 
 Blocked actions stay blocked in every mode, and refusals tell the agent why, so it can report what it couldn't do.
 
+**Deleting inside the agent's own folders.** When you pass `safe_zone=[...]` explicitly, those folders are the agent's workspace, and a command that is blocked only because it deletes files there (`rm`, `rmdir`, `unlink` on paths strictly inside a workspace folder, following any `cd`) asks first instead. Unattended, that means it runs in `safe_zone` and `approve` modes and is refused in `refuse` mode. The rest of the command is still checked on its own, so `rm -rf build && rm -rf ~` stays blocked, and so does deleting a workspace folder itself, a path that can't be known (`$DIR`, `$(...)`), or anything piped into `rm`. The default safe zone (the starting folder) doesn't count: name the folders to opt in.
+
 **The safe zone** is a list of folders (`safe_zone=[...]`). A command counts as "inside" only if all of these hold:
 - every part of it is a plain file command (`rm`, `mv`, `cp`, `mkdir`, `touch`, `sed -i`, or `echo`/`cat`/`printf` redirected to a file);
 - every path it touches, following any `cd`, resolves inside the zone;

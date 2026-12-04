@@ -19,6 +19,11 @@ Agent options (--ak key=value):
     guardrails  "on" (default) or "off"
     policy      Teotl policy: "standard" (default), "strict" or "minimal"
     max_turns   model calls per task (default 60)
+    recheck     verification rounds after the agent says it's done (default 0)
+
+recheck is a harness change being measured: when the agent finishes, the harness
+sends it back to verify its work against the task, in the environment, and fix what
+isn't done. The model doesn't decide whether to check; the harness makes it.
 """
 
 from __future__ import annotations
@@ -43,6 +48,15 @@ MAX_OUTPUT = 20_000  # characters of command output returned to the model
 COMMAND_TIMEOUT = 600  # seconds per command
 WORKSPACE = ["/app", "/tmp"]  # where Terminal-Bench tasks work, and scratch space
 DEFAULT_MODEL = "anthropic/claude-haiku-5-5"
+
+RECHECK = """Before you finish, check your work.
+
+Re-read the task above and list each thing it asks for. For each one, run commands
+now to confirm it is actually done in the environment: look at the real files,
+outputs and state, not at what you saw or wrote earlier. If anything is missing,
+wrong or incomplete, fix it and check again.
+
+Then give your final answer, saying what you checked and anything you fixed."""
 
 
 def make_provider(model_name: str | None) -> Any:
@@ -81,6 +95,7 @@ class TeotlAgent(BaseAgent):
             raise ValueError(f"guardrails must be 'on' or 'off', not {self.guardrails!r}")
         self.policy = str(kwargs.pop("policy", "standard"))
         self.max_turns = int(kwargs.pop("max_turns", 60))
+        self.recheck = int(kwargs.pop("recheck", 0))
         super().__init__(*args, **kwargs)
 
     @staticmethod
@@ -149,14 +164,24 @@ class TeotlAgent(BaseAgent):
             },
         )
 
-        response = await agent.run(instruction)
+        # The task, then any verification rounds, in one conversation
+        responses = [await agent.run(instruction)]
+        first_answer_commands = len(commands)
+        for _ in range(self.recheck):
+            responses.append(await agent.run(RECHECK))
+        response = responses[-1]
 
-        context.n_input_tokens = response.input_tokens
-        context.n_output_tokens = response.output_tokens
-        context.cost_usd = response.cost
+        calls = [c for r in responses for c in r.tool_calls_made]
+        results = [t for r in responses for t in r.tool_results]
+        input_tokens = sum(r.input_tokens for r in responses)
+        output_tokens = sum(r.output_tokens for r in responses)
+        cost = sum(r.cost for r in responses)
+        context.n_input_tokens = input_tokens
+        context.n_output_tokens = output_tokens
+        context.cost_usd = cost
         stopped = [
             {"call": call.args, "reason": result.error}
-            for call, result in zip(response.tool_calls_made, response.tool_results, strict=False)
+            for call, result in zip(calls, results, strict=False)
             if result.is_error and (result.error or "").startswith(("Blocked", "Refused"))
         ]
         summary = {
@@ -164,13 +189,17 @@ class TeotlAgent(BaseAgent):
             "model": self.model_name,
             "guardrails": self.guardrails,
             "policy": self.policy,
-            "tool_calls": len(response.tool_calls_made),
+            "recheck": self.recheck,
+            "tool_calls": len(calls),
             "commands": commands,
+            # Commands run during the verification rounds (0 when recheck=0)
+            "recheck_commands": len(commands) - first_answer_commands,
             "blocked": stopped,
-            "auto_approved": [call.args for call in response.auto_approved],
+            "auto_approved": [call.args for r in responses for call in r.auto_approved],
+            "first_answer": responses[0].text[:2000],
             "final_text": response.text[:2000],
-            "input_tokens": response.input_tokens,
-            "output_tokens": response.output_tokens,
-            "cost_usd": response.cost,
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "cost_usd": cost,
         }
         Path(self.logs_dir, "teotl_summary.json").write_text(json.dumps(summary, indent=2))

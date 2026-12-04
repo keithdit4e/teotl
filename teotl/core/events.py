@@ -67,8 +67,12 @@ class EventBus:
         logger.debug(f"Registered handler for '{event}' at priority {priority}")
 
     def off(self, event: str, handler: EventHandler) -> None:
-        """Remove a handler for an event."""
-        self._handlers[event] = [(p, h) for p, h in self._handlers[event] if h is not handler]
+        """Remove a handler for an event.
+
+        Compared with ==, not `is`: each `obj.method` access makes a new bound-method
+        object, but bound methods of the same object and function are equal.
+        """
+        self._handlers[event] = [(p, h) for p, h in self._handlers[event] if h != handler]
 
     async def emit(self, event: str, data: Any = None, **kwargs: Any) -> EventResult:
         """

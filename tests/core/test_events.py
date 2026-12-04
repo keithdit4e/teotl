@@ -91,6 +91,24 @@ async def test_off_removes_handler(bus):
     assert call_count == 1
 
 
+async def test_off_removes_a_bound_method_handler(bus):
+    """`obj.method` is a new object on each access, so `off` must compare with ==."""
+
+    class Hook:
+        calls = 0
+
+        async def handle(self, event, **kwargs):
+            self.calls += 1
+            return event
+
+    hook = Hook()
+    bus.on("test", hook.handle)
+    bus.off("test", hook.handle)
+    await bus.emit("test", None)
+    assert hook.calls == 0
+    assert not bus.has_handlers("test")
+
+
 async def test_broken_handler_doesnt_crash(bus):
     async def broken(event, **kwargs):
         raise ValueError("boom")

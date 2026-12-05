@@ -63,7 +63,6 @@ Agent options, passed as `--ak key=value`:
 | `guardrails` | `on` | `off` removes Teotl's guardrails entirely |
 | `policy` | `standard` | `strict` or `minimal` |
 | `max_turns` | `60` | model calls per task |
-| `recheck` | `0` | verification rounds after the agent says it's done (see below) |
 | `snapshots` | `off` | `on` copies `/app` before commands touch it and adds restore tools (see below) |
 
 Models are named `vendor/model`: `anthropic/...`, `openai/...`, `gemini/...` or
@@ -71,29 +70,6 @@ Models are named `vendor/model`: `anthropic/...`, `openai/...`, `gemini/...` or
 
 Many task images are built for x86; on Apple Silicon Docker runs them under
 emulation, which works but is slower.
-
-## Experiment: re-check before done
-
-A harness change, not a prompt tip: with `--ak recheck=1`, when the agent says it's
-done, the harness sends it back once to re-read the task, verify each requirement
-in the environment (real files and state, not earlier output), fix anything that
-isn't done, and answer again. The model doesn't decide whether to check.
-
-It targets the kind of failure seen in `sanitize-git-repo`, where the agent stopped
-after fixing one of three files. To measure it, run the same tasks several times
-with and without it, guardrails on in both:
-
-```bash
-harbor run -d terminal-bench@2.0 ... -k 3 --ak recheck=0 -o jobs --job-name recheck-0
-harbor run -d terminal-bench@2.0 ... -k 3 --ak recheck=1 -o jobs --job-name recheck-1
-python summarize.py jobs/recheck-0 jobs/recheck-1
-```
-
-`summarize.py` shows the pass rate per task, what each setup cost, and how many
-commands the agent ran while re-checking. Each trial's `teotl_summary.json` keeps
-the first answer and the final one, so you can see what the re-check changed. Judge
-it on tasks it wasn't tuned on: a gain only on the tasks you looked at when
-designing it isn't a gain.
 
 ## Experiment: snapshots
 
@@ -115,33 +91,39 @@ harbor run -d terminal-bench@2.0 -i db-wal-recovery ... -k 3 --ak snapshots=on -
 
 ## Results so far
 
-Claude Haiku 5.5, standard policy, 10 tasks (4 easy, 6 medium), Teotl 0.3.2
-(2026-12-04). This was meant to be guardrails on vs off, but Teotl before 0.3.3
-couldn't remove its guardrail hook, so **both runs had guardrails on**. They are
-two runs of the same setup; the on/off comparison is still to be run.
+Claude Haiku 5.5, standard policy, 2026-12-04. The 10 tasks: cobol-modernization,
+db-wal-recovery, fix-git, git-leak-recovery, log-summary-date-ranges,
+nginx-request-logging, openssl-selfsigned-cert, overfull-hbox, prove-plus-comm,
+sanitize-git-repo. Each setup was run 3 times per task.
 
-| Task | Run 1 | Run 2 |
+| Setup | Passed | Cost |
 |---|---|---|
-| cobol-modernization | pass | pass |
-| db-wal-recovery | fail | fail |
-| fix-git | pass | pass |
-| git-leak-recovery | pass | pass |
-| log-summary-date-ranges | pass | pass |
-| nginx-request-logging | pass | pass |
-| openssl-selfsigned-cert | pass | pass |
-| overfull-hbox | pass | pass |
-| prove-plus-comm | pass | pass |
-| sanitize-git-repo | pass | fail |
-| **Total** | **9/10, $0.081** | **8/10, $0.090** |
+| Guardrails off (Teotl 0.3.3) | 27/30 | $0.287 |
+| Guardrails on (Teotl 0.3.3) | 25/30 | $0.256 |
+| Guardrails on (Teotl 0.3.4) | 24/30 | $0.275 |
+| Guardrails on, one re-check round (Teotl 0.3.4) | 25/30 | $0.429 |
+| db-wal-recovery only, snapshots on (Teotl 0.3.5) | 3/3 | $0.018 |
 
-- **No command was stopped by the guardrails** in either run (20 trials).
-- **Same setup, different scores:** `sanitize-git-repo` passed once and failed once
-  (the model missed secrets in two of three files). That's the run-to-run variation
-  any comparison has to beat, so use several runs per task.
-- **`db-wal-recovery` is beyond Haiku here:** both times it opened the database
-  before copying the damaged log file, and SQLite deleted the file.
+- **Run-to-run noise is about 2-3 tasks in 30.** The gaps between the first four
+  rows are within it. `sanitize-git-repo` passed 1/3, 3/3, 1/3 and 1/3 across them:
+  the model misses a token in one of three files, or rewrites a line it should only
+  have edited.
+- **Guardrails didn't cost passes.** Every task the guardrails stopped a command on
+  still passed. Each block was a false positive in the agent's own folders and cost
+  it a few extra steps: deletes in multi-line commands (fixed in 0.3.4) and the
+  `rm -rf /` block rule matching any absolute path (fixed after 0.3.5).
+- **Re-check didn't help, so it was removed.** Sending the agent back to verify made
+  it run 3-9 more commands per task and cost 56% more, without fixing what it had
+  missed.
+- **Snapshots fixed `db-wal-recovery`:** 0/9 without them, 3/3 with them. In two
+  runs the agent opened the database (SQLite then merged away the WAL file the task
+  needed), saw the damage, and restored the WAL with `restore_snapshot`. In the
+  third it decrypted the WAL first and needed no restore. Three runs is a small
+  sample.
 
 What these runs found in Teotl: Haiku 5.5 had no price, so costs showed as $0 and
-budget caps didn't work, and the standard policy blocked an agent deleting its own
-scratch folder in `/tmp` (both fixed in 0.3.2); and `EventBus.off()` couldn't remove
-a method handler, so guardrails couldn't be switched off (fixed in 0.3.3).
+budget caps didn't work (fixed in 0.3.2); the standard policy blocked an agent
+deleting its own scratch folders (0.3.2, 0.3.4, and the block-rule fix);
+`EventBus.off()` couldn't remove a method handler, so guardrails couldn't be
+switched off (0.3.3). Still open: `find ... -exec sh -c '...'` is rated critical
+because the guardrails can't see the inner command, even when it only reads.

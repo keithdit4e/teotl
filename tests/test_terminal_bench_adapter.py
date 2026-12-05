@@ -92,59 +92,6 @@ def test_long_output_is_truncated():
     assert len(out) < 200 and "truncated" in out
 
 
-class Steps:
-    """A model following a script: a command to run, or None to finish."""
-
-    model = model_name = "scripted"
-    context_window = 200_000
-
-    def __init__(self, *steps):
-        self.steps = list(steps)
-        self.prompts = []  # the last user message of each call
-
-    async def complete(self, messages=None, **kwargs):
-        # The latest typed message (tool results are user messages with a list)
-        last = next(
-            m["content"]
-            for m in reversed(messages or [])
-            if m["role"] == "user" and isinstance(m["content"], str)
-        )
-        self.prompts.append(last)
-        step = self.steps.pop(0) if self.steps else None
-        if step is None:
-            return CompletionResult(content="done")
-        call = ToolCall(id=f"c{len(self.prompts)}", name="bash", args={"command": step})
-        return CompletionResult(tool_calls=[call], done=False)
-
-
-@pytest.mark.asyncio
-async def test_recheck_sends_the_agent_back_to_verify(tmp_path, monkeypatch):
-    model = Steps("cd /app && make", None, "cd /app && make test", None)
-    monkeypatch.setattr(teotl_agent, "make_provider", lambda name: model)
-    agent = teotl_agent.TeotlAgent(logs_dir=tmp_path, model_name="x/y", recheck=1)
-    container = FakeContainer()
-    context = SimpleNamespace(n_input_tokens=None, n_output_tokens=None, cost_usd=None)
-    await agent.run("build the app", container, context)
-
-    summary = json.loads((tmp_path / "teotl_summary.json").read_text())
-    assert container.ran == ["cd /app && make", "cd /app && make test"]
-    assert summary["recheck"] == 1 and summary["recheck_commands"] == 1
-    assert "build the app" in model.prompts[0]
-    assert "check your work" in model.prompts[-1]
-
-
-@pytest.mark.asyncio
-async def test_no_recheck_by_default(tmp_path, monkeypatch):
-    model = Steps("cd /app && make", None)
-    monkeypatch.setattr(teotl_agent, "make_provider", lambda name: model)
-    agent = teotl_agent.TeotlAgent(logs_dir=tmp_path, model_name="x/y")
-    container = FakeContainer()
-    context = SimpleNamespace(n_input_tokens=None, n_output_tokens=None, cost_usd=None)
-    await agent.run("build the app", container, context)
-    summary = json.loads((tmp_path / "teotl_summary.json").read_text())
-    assert summary["recheck_commands"] == 0 and len(model.prompts) == 2
-
-
 class LocalContainer:
     """Runs commands on this machine, with /app and the snapshot store mapped to
     temporary folders, so snapshots really copy and restore files."""

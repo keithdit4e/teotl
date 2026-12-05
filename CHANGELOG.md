@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Bash block rules match whole commands, not prefixes.** A block entry without `*` matched anywhere in the command as plain text, so the standard and strict presets' `rm -rf /` blocked every `rm -rf` of an absolute path (`rm -rf /tmp/build`, `rm -rf /tmp/$d`) and even scripts being written to a file that contained one. It now matches only as whole words (`rm -rf /`, `sudo rm -rf / ;`). Deleting `/`, `/*` or the home folder is still blocked: the command analyzer rates those critical on its own. Found on Terminal-Bench, where 6 of 7 blocked commands were this.
+
+### Removed
+- Terminal-Bench adapter: the `recheck` option. Measured on 10 tasks x 3 (Haiku 5.5): 25/30 with one re-check round vs 24/30 without, at 56% more cost, and it didn't fix the failure it targeted (secrets missed in `sanitize-git-repo`).
+
 ## [0.3.5] - 2026-12-04
 
 ### Added

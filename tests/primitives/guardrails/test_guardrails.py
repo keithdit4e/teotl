@@ -50,6 +50,55 @@ class TestPolicy:
         )
         assert policy.decide(action) == Decision.BLOCK
 
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "rm -rf /",
+            "sudo rm -rf /",
+            "cd /app && rm -rf / ;",
+            "rm -rf / --no-preserve-root",
+            "(rm -rf /)",
+            ":(){ :|:& };:",
+        ],
+    )
+    def test_block_rule_matches_the_command(self, command):
+        policy = Policy.from_dict(
+            {"level": "custom", "bash": {"block": ["rm -rf /", ":(){ :|:& };:"]}}
+        )
+        assert policy.decide(Action(type=ActionType.EXECUTE, details={"command": command})) == (
+            Decision.BLOCK
+        )
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "rm -rf /tmp/build",
+            "rm -rf /tmp/$d",
+            "cat > /tmp/t.sh <<'EOF'\nrm -rf /tmp/a /tmp/b\nEOF",
+        ],
+    )
+    def test_block_rule_is_not_a_prefix_match(self, command):
+        """`rm -rf /` used to match as a substring, so any absolute path was blocked,
+        even inside a script being written to a file."""
+        policy = Policy.from_dict({"level": "custom", "bash": {"block": ["rm -rf /"]}})
+        assert policy.decide(Action(type=ActionType.EXECUTE, details={"command": command})) != (
+            Decision.BLOCK
+        )
+
+    def test_writing_a_script_that_cleans_up_tmp_isnt_blocked(self):
+        command = "cat > /tmp/cmp.sh <<'EOF'\n#!/bin/bash\nrm -rf /tmp/c /tmp/p\nEOF"
+        policy = Policy.from_preset("standard")
+        assert policy.decide(
+            classify(ToolCall(id="1", name="bash", args={"command": command}))
+        ) != (Decision.BLOCK)
+
+    @pytest.mark.parametrize("command", ["rm -rf /", "rm -rf /*", "sudo rm -rf /", "rm -fr /"])
+    def test_deleting_root_is_still_blocked_under_standard(self, command):
+        policy = Policy.from_preset("standard")
+        assert policy.decide(
+            classify(ToolCall(id="1", name="bash", args={"command": command}))
+        ) == (Decision.BLOCK)
+
     def test_bash_allow(self):
         policy = Policy.from_preset("standard")
         action = Action(

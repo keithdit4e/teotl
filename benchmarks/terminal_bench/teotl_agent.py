@@ -19,15 +19,12 @@ Agent options (--ak key=value):
     guardrails  "on" (default) or "off"
     policy      Teotl policy: "standard" (default), "strict" or "minimal"
     max_turns   model calls per task (default 60)
-    recheck     verification rounds after the agent says it's done (default 0)
     snapshots   "off" (default) or "on": copy /app before the first command and each
                 file before a command first names it, and give the agent
                 list_snapshots / restore_snapshot tools (teotl.primitives.snapshots)
 
-recheck is a harness change being measured: when the agent finishes, the harness
-sends it back to verify its work against the task, in the environment, and fix what
-isn't done. The model doesn't decide whether to check; the harness makes it.
-snapshots is another: the copies are taken whether or not the model thinks to.
+snapshots is a harness change, not a prompt tip: the copies are taken whether or
+not the model thinks to.
 """
 
 from __future__ import annotations
@@ -54,15 +51,6 @@ WORKSPACE = ["/app", "/tmp"]  # where Terminal-Bench tasks work, and scratch spa
 DEFAULT_MODEL = "anthropic/claude-haiku-5-5"
 SNAPSHOT_FOLDERS = ["/app"]  # the task folder (not /tmp: that's scratch space)
 SNAPSHOT_STORE = "/var/tmp/teotl-snapshots"  # in the container, outside the workspace
-
-RECHECK = """Before you finish, check your work.
-
-Re-read the task above and list each thing it asks for. For each one, run commands
-now to confirm it is actually done in the environment: look at the real files,
-outputs and state, not at what you saw or wrote earlier. If anything is missing,
-wrong or incomplete, fix it and check again.
-
-Then give your final answer, saying what you checked and anything you fixed."""
 
 
 def make_provider(model_name: str | None) -> Any:
@@ -101,7 +89,6 @@ class TeotlAgent(BaseAgent):
             raise ValueError(f"guardrails must be 'on' or 'off', not {self.guardrails!r}")
         self.policy = str(kwargs.pop("policy", "standard"))
         self.max_turns = int(kwargs.pop("max_turns", 60))
-        self.recheck = int(kwargs.pop("recheck", 0))
         self.snapshots = str(kwargs.pop("snapshots", "off")).lower()
         if self.snapshots not in ("on", "off"):
             raise ValueError(f"snapshots must be 'on' or 'off', not {self.snapshots!r}")
@@ -185,18 +172,13 @@ class TeotlAgent(BaseAgent):
             },
         )
 
-        # The task, then any verification rounds, in one conversation
-        responses = [await agent.run(instruction)]
-        first_answer_commands = len(commands)
-        for _ in range(self.recheck):
-            responses.append(await agent.run(RECHECK))
-        response = responses[-1]
+        response = await agent.run(instruction)
 
-        calls = [c for r in responses for c in r.tool_calls_made]
-        results = [t for r in responses for t in r.tool_results]
-        input_tokens = sum(r.input_tokens for r in responses)
-        output_tokens = sum(r.output_tokens for r in responses)
-        cost = sum(r.cost for r in responses)
+        calls = response.tool_calls_made
+        results = response.tool_results
+        input_tokens = response.input_tokens
+        output_tokens = response.output_tokens
+        cost = response.cost
         context.n_input_tokens = input_tokens
         context.n_output_tokens = output_tokens
         context.cost_usd = cost
@@ -210,7 +192,6 @@ class TeotlAgent(BaseAgent):
             "model": self.model_name,
             "guardrails": self.guardrails,
             "policy": self.policy,
-            "recheck": self.recheck,
             "snapshots": self.snapshots,
             "snapshots_taken": [
                 {"path": c.path, "before": c.reason}
@@ -224,11 +205,8 @@ class TeotlAgent(BaseAgent):
             ],
             "tool_calls": len(calls),
             "commands": commands,
-            # Commands run during the verification rounds (0 when recheck=0)
-            "recheck_commands": len(commands) - first_answer_commands,
             "blocked": stopped,
-            "auto_approved": [call.args for r in responses for call in r.auto_approved],
-            "first_answer": responses[0].text[:2000],
+            "auto_approved": [call.args for call in response.auto_approved],
             "final_text": response.text[:2000],
             "input_tokens": input_tokens,
             "output_tokens": output_tokens,

@@ -109,6 +109,8 @@ class TeotlAgent(BaseAgent):
         if self.finish_report == "on":
             self.snapshots = "on"  # the diff is against the start snapshot
         self.report: Any = None
+        self.report_log: list[dict] = []
+        self._commands: list[dict] = []
         super().__init__(*args, **kwargs)
 
     @staticmethod
@@ -169,8 +171,23 @@ class TeotlAgent(BaseAgent):
         if self.finish_report == "on":
             from teotl.primitives.finish_report import FinishReport
 
-            self.report = FinishReport(agent.snapshots)
-            self.report.attach(agent)
+            report = self.report = FinishReport(agent.snapshots)
+            self.report_log = []
+
+            async def check(final_text: str) -> str | None:
+                # Logged so a run shows what the report said and what the agent did next
+                note = await report.check(final_text)
+                if note:
+                    self.report_log.append(
+                        {
+                            "commands_before": len(self._commands),
+                            "answer_before": final_text[:1000],
+                            "text": note[:6000],
+                        }
+                    )
+                return note
+
+            agent.add_finish_check(check)
         if self.edit_tool == "on":
             from teotl.core.tools.edit import EditTool
 
@@ -180,8 +197,9 @@ class TeotlAgent(BaseAgent):
     async def run(
         self, instruction: str, environment: BaseEnvironment, context: AgentContext
     ) -> None:
-        agent = self.build_agent(environment)
         commands: list[dict] = []
+        self._commands = commands
+        agent = self.build_agent(environment)
 
         async def bash(command: str) -> str:
             result = await environment.exec(command, timeout_sec=COMMAND_TIMEOUT)
@@ -224,6 +242,10 @@ class TeotlAgent(BaseAgent):
             "snapshots": self.snapshots,
             "finish_report": self.finish_report,
             "finish_reports_sent": self.report.sent if self.report else 0,
+            "finish_report_log": [
+                {**entry, "commands_after": len(commands) - entry["commands_before"]}
+                for entry in self.report_log
+            ],
             "edit_tool": self.edit_tool,
             "edits": sum(1 for call in calls if call.name == "edit_file"),
             "snapshots_taken": [

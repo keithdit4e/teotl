@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Finish report** (`Agent(snapshots=True, finish_report=True)`): when the model gives its final answer, the harness shows it, once, what actually changed (a diff of the workspace against the start snapshot) and any strings in the workspace that look like credentials (AWS, GitHub, Hugging Face, OpenAI/Anthropic, Slack and Google key formats, masked, with file and line; private keys are left out). The model can fix things or give its answer again. Nothing is sent when nothing changed and nothing was found. Underneath is `Agent.add_finish_check(fn)`, for your own checks.
+- **`edit_file` tool** (`Agent(edit_tool=True)`): replaces exact text in a file. The text must match exactly once (or `replace_all`), an empty `old_text` creates a new file, and the file keeps its mode. It works on this machine or, given a runner, wherever the agent's commands run. Guardrails judge it by path, like other file writes.
+- Terminal-Bench adapter: `--ak finish_report=on` (turns snapshots on) and `--ak edit_tool=on`.
+
 ### Fixed
 - **Bash block rules match whole commands, not prefixes.** A block entry without `*` matched anywhere in the command as plain text, so the standard and strict presets' `rm -rf /` blocked every `rm -rf` of an absolute path (`rm -rf /tmp/build`, `rm -rf /tmp/$d`) and even scripts being written to a file that contained one. It now matches only as whole words (`rm -rf /`, `sudo rm -rf / ;`). Deleting `/`, `/*` or the home folder is still blocked: the command analyzer rates those critical on its own. Found on Terminal-Bench, where 6 of 7 blocked commands were this.
 

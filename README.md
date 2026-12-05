@@ -168,6 +168,8 @@ Built-in protections include:
 
 **Snapshots** (`snapshots=True`, off by default) cover what guardrails can't judge: a command that looks harmless but changes data, such as opening a SQLite database, which folds its WAL file into it. Before the first tool call Teotl copies the safe zone folders, and before any call that names a file there (reads included), it copies that file with its companions (`x.db-wal`, `-shm`, `-journal`). The agent gets `list_snapshots` and `restore_snapshot` tools and is told the copies exist, so it can undo its own mistake. Copies go to `~/.teotl/snapshots`, or wherever you point a `Snapshots` object, which can also run the copies inside a container or on a remote host.
 
+A **finish report** (`finish_report=True`, with snapshots) hands the model facts instead of asking it to "check your work": when it says it's done, it sees the real diff against the start of the run and any credentials left in the workspace, once, and can fix what it missed. An **`edit_file` tool** (`edit_tool=True`) changes only the exact text it's given, so an edit can't spill over the way a `sed` or script rewrite can.
+
 Per-agent `rules` can allow specific commands or tools (for example `git push origin main`). See [Unattended runs](docs/GUARDRAILS.md#unattended-runs).
 
 See [docs/GUARDRAILS.md](docs/GUARDRAILS.md).

@@ -115,6 +115,12 @@ class Agent:
         # Copy workspace files before tool calls touch them (see teotl/primitives/snapshots.py):
         # True for the safe zone folders, a list of folders, or a Snapshots object
         snapshots: bool | list[str | Path] | Any = False,
+        # When the agent says it's done, show it a diff against the start snapshot and
+        # any credentials left in the workspace, once (needs snapshots; see
+        # teotl/primitives/finish_report.py)
+        finish_report: bool = False,
+        # An edit_file tool that replaces exact text (teotl/core/tools/edit.py)
+        edit_tool: bool = False,
         # Tools from MCP servers (see teotl/primitives/integrations/mcp_bridge.py)
         mcp_servers: Any = None,
         mcp_mode: str = "compact",
@@ -139,6 +145,7 @@ class Agent:
             path=session_dir / f"{ulid.new().str}.jsonl" if session_dir else None
         )
         self._tools: list[ToolDefinition] = tools or []
+        self._finish_checks: list[Callable] = []
         self._tool_handlers: dict[str, Callable] = {}
         self._commands: dict[str, Callable] = {}
 
@@ -162,6 +169,16 @@ class Agent:
         self._init_memory(memory)
         self._init_skills(skills)
         self._init_snapshots(snapshots)
+        if finish_report:
+            if self.snapshots is None:
+                raise ValueError("finish_report=True needs snapshots (the diff is against them)")
+            from teotl.primitives.finish_report import FinishReport
+
+            FinishReport(self.snapshots).attach(self)
+        if edit_tool:
+            from teotl.core.tools.edit import EditTool
+
+            EditTool().attach(self)
 
         # Harness components (optional, for production safety)
         self.cost_tracker = cost_tracker
@@ -264,6 +281,29 @@ class Agent:
         if self.snapshots.audit is None and self.guardrails is not None:
             self.snapshots.audit = self._audit_snapshot
         self.snapshots.attach(self)
+
+    def add_finish_check(self, check: Callable) -> None:
+        """Run `check(final_text)` when the model gives its final answer.
+
+        If it returns text, the model gets that text as a new message and continues
+        instead of finishing; each run does this at most once, so the model's next
+        final answer stands. Checks may be sync or async.
+        """
+        self._finish_checks.append(check)
+
+    async def _run_finish_checks(self, final_text: str) -> str | None:
+        notes = []
+        for check in self._finish_checks:
+            try:
+                note = check(final_text)
+                if inspect.isawaitable(note):
+                    note = await note
+            except Exception as e:  # a broken check must not stop the agent finishing
+                logger.warning(f"Finish check failed: {e}")
+                continue
+            if note:
+                notes.append(str(note))
+        return "\n\n".join(notes) or None
 
     def _audit_snapshot(self, event: str, path: str, detail: str) -> None:
         from teotl.core.types import Action, ActionType, RiskLevel
@@ -530,6 +570,7 @@ class Agent:
         run_cost = 0.0
         last_call_cost = 0.0
         halted_reason: str | None = None
+        finish_checked = False
 
         while turns < self.max_turns:
             turns += 1
@@ -574,6 +615,18 @@ class Agent:
                     else [],
                     success=True,
                 )
+
+            if result.done and self._finish_checks and not finish_checked:
+                finish_checked = True
+                note = await self._run_finish_checks(result.content or "")
+                if note:
+                    # Keep the answer in the conversation, then let the model respond
+                    answer = list(result.assistant_content or []) or [
+                        {"type": "text", "text": result.content or "Done."}
+                    ]
+                    messages.append({"role": "assistant", "content": answer})
+                    messages.append({"role": "user", "content": note})
+                    continue
 
             if result.done:
                 # No tool calls — final response (counts as progress)

@@ -64,6 +64,8 @@ Agent options, passed as `--ak key=value`:
 | `policy` | `standard` | `strict` or `minimal` |
 | `max_turns` | `60` | model calls per task |
 | `snapshots` | `off` | `on` copies `/app` before commands touch it and adds restore tools (see below) |
+| `finish_report` | `off` | `on` shows the agent its diff and leftover credentials when it says it's done (turns snapshots on) |
+| `edit_tool` | `off` | `on` adds an `edit_file` tool that replaces exact text |
 
 Models are named `vendor/model`: `anthropic/...`, `openai/...`, `gemini/...` or
 `ollama/...`, using the matching Teotl provider and its usual API key.

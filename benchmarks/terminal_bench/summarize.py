@@ -3,7 +3,7 @@
     python summarize.py jobs/guardrails-on jobs/guardrails-off
 
 For each job: how often each task passed (over all its runs), tool calls and cost,
-commands run during re-check rounds, and every command Teotl's guardrails stopped.
+snapshots restored, and every command Teotl's guardrails stopped.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ def trial_rows(job: Path) -> list[dict]:
                 "passed": reward == 1.0,
                 "error": (result.get("exception_info") or {}).get("exception_type", ""),
                 "tool_calls": summary.get("tool_calls", 0),
-                "recheck_commands": summary.get("recheck_commands", 0),
+                "restores": len(summary.get("restores", [])),
                 "cost": summary.get("cost_usd") or 0.0,
                 "blocked": summary.get("blocked", []),
             }
@@ -49,10 +49,10 @@ def main(jobs: list[str]) -> None:
         for task, runs in sorted(by_task.items()):
             ok = sum(r["passed"] for r in runs)
             calls = sum(r["tool_calls"] for r in runs) / len(runs)
-            recheck = sum(r["recheck_commands"] for r in runs) / len(runs)
+            restores = sum(r["restores"] for r in runs)
             errors = ", ".join(sorted({r["error"] for r in runs if r["error"]}))
             line = f"  {task:30} {ok}/{len(runs)}  calls={calls:4.1f}"
-            line += f"  recheck_cmds={recheck:3.1f}" if recheck else ""
+            line += f"  restores={restores}" if restores else ""
             line += f"  ${sum(r['cost'] for r in runs):.4f}"
             print(line + (f"  errors: {errors}" if errors else ""))
             for b in (b for r in runs for b in r["blocked"]):

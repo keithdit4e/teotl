@@ -37,6 +37,15 @@ def _command_segments(command: str) -> list[list[str]]:
     return segments
 
 
+def _contains_command(command: str, pattern: str) -> bool:
+    """`pattern` appears in `command` as whole words, not as the start of a longer
+    word: "rm -rf /" is in `sudo rm -rf / ;` but not in `rm -rf /tmp/x`."""
+    import re
+
+    edge = r"[\s;&|()]"
+    return re.search(f"(?:^|{edge}){re.escape(pattern)}(?=$|{edge})", command) is not None
+
+
 def _matches_entry(words: list[str], entry: str) -> bool:
     """A rule entry is a command name ("rm") or leading words ("git push")."""
     entry_words = entry.split()
@@ -205,7 +214,8 @@ class Policy:
         """Check bash command rules against every part of a chained command.
 
         - block: "*" is a wildcard anywhere ("curl * | sh"); other patterns match
-          as substrings of the whole command
+          as whole words in the command: "rm -rf /" matches `rm -rf /` and
+          `cd x && rm -rf / ;` but not `rm -rf /tmp/build` (judged on its own)
         - confirm: any part of the command matches (an entry like "git push"
           matches commands starting with those words; "rm" matches the command name)
         - allow: every part of the command matches; checked before a catch-all
@@ -217,7 +227,7 @@ class Policy:
             if "*" in pattern:
                 if fnmatch(command, pattern) or fnmatch(command, pattern + "*"):
                     return Decision.BLOCK
-            elif pattern in command:
+            elif _contains_command(command, pattern):
                 return Decision.BLOCK
 
         segments = _command_segments(command)

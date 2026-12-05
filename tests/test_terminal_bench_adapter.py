@@ -212,3 +212,6 @@ async def test_finish_report_and_edit_tool_in_the_container(tmp_path, monkeypatc
     assert (container.app / "run.sh").read_text() == "git clone https://<token>@github.com/x.git\n"
     assert summary["snapshots"] == "on" and summary["finish_reports_sent"] == 1
     assert summary["edits"] == 1 and summary["final_text"] == "fixed"
+    (entry,) = summary["finish_report_log"]  # what the report said and what came next
+    assert entry["answer_before"] == "all done" and "/app/run.sh.bak" in entry["text"]
+    assert entry["commands_before"] == 1 and entry["commands_after"] == 1

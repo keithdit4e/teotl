@@ -22,9 +22,14 @@ Agent options (--ak key=value):
     snapshots   "off" (default) or "on": copy /app before the first command and each
                 file before a command first names it, and give the agent
                 list_snapshots / restore_snapshot tools (teotl.primitives.snapshots)
+    finish_report  "off" (default) or "on": when the agent says it's done, show it a
+                diff of /app against the start copy and any credentials left, once
+                (teotl.primitives.finish_report; turns snapshots on)
+    edit_tool   "off" (default) or "on": an edit_file tool that replaces exact text
+                (teotl.core.tools.edit)
 
-snapshots is a harness change, not a prompt tip: the copies are taken whether or
-not the model thinks to.
+These are harness changes, not prompt tips: the copies, the report and the edit
+rules apply whether or not the model thinks to.
 """
 
 from __future__ import annotations
@@ -76,6 +81,13 @@ def make_provider(model_name: str | None) -> Any:
     return providers[vendor](model=model)
 
 
+def _on_off(value: Any, name: str) -> str:
+    value = str(value).lower()
+    if value not in ("on", "off"):
+        raise ValueError(f"{name} must be 'on' or 'off', not {value!r}")
+    return value
+
+
 def truncate(text: str, limit: int = MAX_OUTPUT) -> str:
     if len(text) <= limit:
         return text
@@ -92,6 +104,11 @@ class TeotlAgent(BaseAgent):
         self.snapshots = str(kwargs.pop("snapshots", "off")).lower()
         if self.snapshots not in ("on", "off"):
             raise ValueError(f"snapshots must be 'on' or 'off', not {self.snapshots!r}")
+        self.finish_report = _on_off(kwargs.pop("finish_report", "off"), "finish_report")
+        self.edit_tool = _on_off(kwargs.pop("edit_tool", "off"), "edit_tool")
+        if self.finish_report == "on":
+            self.snapshots = "on"  # the diff is against the start snapshot
+        self.report: Any = None
         super().__init__(*args, **kwargs)
 
     @staticmethod
@@ -134,18 +151,30 @@ class TeotlAgent(BaseAgent):
             # stayed on. Refuse to run a comparison that isn't one.
             if agent.events.has_handlers("tool_call"):
                 raise RuntimeError("guardrails=off needs Teotl 0.3.3 or later")
-        if self.snapshots == "on" and environment is not None:
+        if environment is None:
+            return agent
+
+        async def run_in_container(script: str) -> tuple[int, str]:
+            result = await environment.exec(script, timeout_sec=COMMAND_TIMEOUT)
+            return result.return_code, (result.stdout or "") + (result.stderr or "")
+
+        if self.snapshots == "on":
             # Attached after the guardrails check above, which counts tool_call hooks
             from teotl.primitives.snapshots import Snapshots
-
-            async def run_in_container(script: str) -> tuple[int, str]:
-                result = await environment.exec(script, timeout_sec=COMMAND_TIMEOUT)
-                return result.return_code, (result.stdout or "") + (result.stderr or "")
 
             agent.snapshots = Snapshots(
                 SNAPSHOT_FOLDERS, SNAPSHOT_STORE, run=run_in_container, cwd="/app"
             )
             agent.snapshots.attach(agent)
+        if self.finish_report == "on":
+            from teotl.primitives.finish_report import FinishReport
+
+            self.report = FinishReport(agent.snapshots)
+            self.report.attach(agent)
+        if self.edit_tool == "on":
+            from teotl.core.tools.edit import EditTool
+
+            EditTool(run=run_in_container, cwd="/app").attach(agent)
         return agent
 
     async def run(
@@ -193,6 +222,10 @@ class TeotlAgent(BaseAgent):
             "guardrails": self.guardrails,
             "policy": self.policy,
             "snapshots": self.snapshots,
+            "finish_report": self.finish_report,
+            "finish_reports_sent": self.report.sent if self.report else 0,
+            "edit_tool": self.edit_tool,
+            "edits": sum(1 for call in calls if call.name == "edit_file"),
             "snapshots_taken": [
                 {"path": c.path, "before": c.reason}
                 for c in (agent.snapshots.copies if agent.snapshots else [])

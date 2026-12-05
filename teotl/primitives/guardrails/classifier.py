@@ -15,7 +15,7 @@ def classify(tool_call: ToolCall, tool_risk: dict[str, RiskLevel] | None = None)
     """
     if tool_call.name == "bash":
         return classify_bash(tool_call.args.get("command", ""))
-    elif tool_call.name in ("write_file", "create_file", "str_replace"):
+    elif tool_call.name in ("write_file", "create_file", "str_replace", "edit_file"):
         return Action(
             type=ActionType.WRITE,
             target=tool_call.args.get("path", ""),

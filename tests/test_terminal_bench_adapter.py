@@ -165,3 +165,50 @@ async def test_snapshots_off_by_default(tmp_path, monkeypatch):
     container, summary = await run_trial(tmp_path, monkeypatch, guardrails="on")
     assert summary["snapshots"] == "off" and summary["snapshots_taken"] == []
     assert not any(teotl_agent.SNAPSHOT_STORE in c for c in container.ran)
+
+
+class Steps:
+    """A model following a script: (tool, args) to call a tool, or text to answer."""
+
+    model = model_name = "scripted"
+    context_window = 200_000
+
+    def __init__(self, *steps):
+        self.steps = list(steps)
+        self.prompts = []
+
+    async def complete(self, messages=None, **kwargs):
+        self.prompts.append((messages or [])[-1]["content"])
+        step = self.steps.pop(0) if self.steps else "done"
+        if isinstance(step, str):
+            return CompletionResult(content=step)
+        name, args = step
+        call = ToolCall(id=f"c{len(self.prompts)}", name=name, args=args)
+        return CompletionResult(tool_calls=[call], done=False)
+
+
+@pytest.mark.asyncio
+async def test_finish_report_and_edit_tool_in_the_container(tmp_path, monkeypatch):
+    container = LocalContainer(tmp_path)
+    (container.app / "run.sh").write_text("git clone https://SECRET@github.com/x.git\n")
+    model = Steps(
+        ("bash", {"command": "cd /app && sed -i.bak 's#https://SECRET@#https://X@#' run.sh"}),
+        "all done",
+        ("edit_file", {"path": "/app/run.sh", "old_text": "X@", "new_text": "<token>@"}),
+        ("bash", {"command": "rm /app/run.sh.bak"}),
+        "fixed",
+    )
+    monkeypatch.setattr(teotl_agent, "make_provider", lambda name: model)
+    agent = teotl_agent.TeotlAgent(
+        logs_dir=tmp_path / "logs", model_name="x/y", finish_report="on", edit_tool="on"
+    )
+    context = SimpleNamespace(n_input_tokens=None, n_output_tokens=None, cost_usd=None)
+    await agent.run("remove the secret", container, context)
+
+    summary = json.loads((tmp_path / "logs" / "teotl_summary.json").read_text())
+    report = model.prompts[2]  # what the model saw after "all done"
+    assert "Files changed in /app since the start (2)" in report
+    assert "/app/run.sh.bak" in report  # the leftover backup file shows up
+    assert (container.app / "run.sh").read_text() == "git clone https://<token>@github.com/x.git\n"
+    assert summary["snapshots"] == "on" and summary["finish_reports_sent"] == 1
+    assert summary["edits"] == 1 and summary["final_text"] == "fixed"

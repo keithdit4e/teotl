@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.7] - 2026-12-06
+
 ### Fixed
 - **Commands nested inside other commands are judged too.** The classifier only looked at the outer command, so `echo $(rm -rf ~)`, ``echo `rm -rf ~` ``, `bash -c 'rm -rf ~'` and `eval 'rm -rf ~'` were rated low risk and allowed. Now the commands inside `$(...)`, backticks, `<(...)`/`>(...)`, `bash`/`sh -c` strings and `eval` are analyzed (up to 5 levels deep), and the whole command takes the risk of its riskiest part. Text the shell doesn't run is left alone: single quotes, `<<'EOF'` heredoc bodies and `$((...))` arithmetic. Replaying the 801 commands from a full Terminal-Bench run changed 3 decisions, each a script run inside `$(...)` moving to high risk (ask first), and blocked nothing new.
 

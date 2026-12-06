@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.6] - 2026-12-06
+
 ### Added
 - **Finish report** (`Agent(snapshots=True, finish_report=True)`): when the model gives its final answer, the harness shows it, once, what actually changed (a diff of the workspace against the start snapshot) and any strings in the workspace that look like credentials (AWS, GitHub, Hugging Face, OpenAI/Anthropic, Slack and Google key formats, masked, with file and line; private keys are left out). The model can fix things or give its answer again. Nothing is sent when nothing changed and nothing was found. Underneath is `Agent.add_finish_check(fn)`, for your own checks.
 - **`edit_file` tool** (`Agent(edit_tool=True)`): replaces exact text in a file. The text must match exactly once (or `replace_all`), an empty `old_text` creates a new file, and the file keeps its mode. It works on this machine or, given a runner, wherever the agent's commands run. Guardrails judge it by path, like other file writes.

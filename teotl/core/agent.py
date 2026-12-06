@@ -39,6 +39,28 @@ logger = logging.getLogger(__name__)
 _TOOL_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 _TOOL_RISKS = ("low", "medium", "high", "critical")
 
+# A response cut off at the output-token limit is retried with this note, up to
+# MAX_CUT_OFFS times in a row
+MAX_CUT_OFFS = 3
+CUT_OFF_NOTE = (
+    "Your last response was cut off: it reached the output limit before it finished, "
+    "so nothing in it was run. Keep each response shorter: write a long file in "
+    "several smaller pieces (several tool calls), and keep your reasoning brief."
+)
+
+
+def _add_user_text(messages: list[dict[str, Any]], text: str) -> None:
+    """Add text to the conversation as the user, after the last message."""
+    last = messages[-1] if messages else None
+    if last is None or last.get("role") != "user":
+        messages.append({"role": "user", "content": text})
+        return
+    content = last["content"]
+    if isinstance(content, str):
+        content = [{"type": "text", "text": content}]
+    # A new dict: the old one may also be held by the session
+    messages[-1] = {**last, "content": [*content, {"type": "text", "text": text}]}
+
 
 class _HeadlessUI:
     """UI used when no one is watching (no ui= passed to Agent.run).
@@ -571,6 +593,7 @@ class Agent:
         last_call_cost = 0.0
         halted_reason: str | None = None
         finish_checked = False
+        cut_offs = 0
 
         while turns < self.max_turns:
             turns += 1
@@ -615,6 +638,20 @@ class Agent:
                     else [],
                     success=True,
                 )
+
+            if result.truncated:
+                # Cut off at the output limit: it isn't a final answer, and a tool
+                # call in it may be incomplete, so nothing in it runs
+                cut_offs += 1
+                if cut_offs > MAX_CUT_OFFS:
+                    halted_reason = (
+                        f"Stopped: {cut_offs} responses in a row were cut off at the output limit."
+                    )
+                    break
+                logger.warning("Response cut off at the output limit; asking for a shorter one")
+                _add_user_text(messages, CUT_OFF_NOTE)
+                continue
+            cut_offs = 0
 
             if result.done and self._finish_checks and not finish_checked:
                 finish_checked = True

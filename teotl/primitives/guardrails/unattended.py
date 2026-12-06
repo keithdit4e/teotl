@@ -199,13 +199,16 @@ def split_commands(command: str) -> list[tuple[str, bool]] | None:
     """Split a shell command into its simple commands, respecting quotes and heredocs.
 
     Splits on `&&`, `||`, `;`, `&` and newlines that aren't quoted. A pipeline stays
-    one part (flagged True). A heredoc's body stays with the command that reads it.
-    Returns None if the quoting doesn't close.
+    one part (flagged True). A heredoc's body stays with the command that reads it,
+    and a `$(...)` or backtick substitution with the command it's part of. A
+    backslash-newline joins lines, as in the shell. Returns None if the quoting
+    doesn't close.
     """
     parts: list[tuple[str, bool]] = []
     current: list[str] = []
     piped = False
     quote = ""
+    depth = 0  # inside $( ... ): nothing splits there
     heredocs: list[str] = []
     i, n = 0, len(command)
 
@@ -228,10 +231,11 @@ def split_commands(command: str) -> list[tuple[str, bool]] | None:
             i += 1
             continue
         if c == "\\" and i + 1 < n:
-            current.append(command[i : i + 2])
+            # A backslash-newline continues the line
+            current.append(" " if command[i + 1] == "\n" else command[i : i + 2])
             i += 2
             continue
-        if c in "'\"":
+        if c in "'\"`":
             quote = c
             current.append(c)
             i += 1
@@ -243,6 +247,19 @@ def split_commands(command: str) -> list[tuple[str, bool]] | None:
                 current.append(match.group(0))
                 i = match.end()
                 continue
+        if command.startswith("$(", i):
+            depth += 1
+            current.append("$(")
+            i += 2
+            continue
+        if depth:
+            if c == "(":
+                depth += 1
+            elif c == ")":
+                depth -= 1
+            current.append(c)
+            i += 1
+            continue
         if c == "\n":
             if heredocs:
                 # The body, up to each terminator line, belongs to this command
@@ -279,10 +296,16 @@ def split_commands(command: str) -> list[tuple[str, bool]] | None:
             piped = True
         current.append(c)
         i += 1
-    if quote or heredocs:
+    if quote or heredocs or depth:
         return None
     finish()
     return parts
+
+
+# A delete command anywhere in a part, as its own word
+_DELETES = re.compile(r"(?:^|[\s(){};&|`])(?:rm|rmdir|unlink)(?:\s|$|[;)&|`])")
+# A cd (or pushd/popd) anywhere in a part, as its own word
+_CHANGES_DIR = re.compile(r"(?:^|[\s(){};&|])(?:cd|pushd|popd)(?:\s|$|[;)&|])")
 
 
 def without_workspace_deletes(command: str, zones: list[Path], cwd: Path) -> str | None:
@@ -294,7 +317,7 @@ def without_workspace_deletes(command: str, zones: list[Path], cwd: Path) -> str
     Returns None when that can't be shown: no workspace, a delete outside it, or a
     delete whose paths can't be known statically ($VARS, $(...), backticks).
     """
-    if not zones or "$(" in command or "`" in command:
+    if not zones:
         return None
     parts = split_commands(command)
     if parts is None:
@@ -306,6 +329,10 @@ def without_workspace_deletes(command: str, zones: list[Path], cwd: Path) -> str
         first = segment.split(None, 1)[0]
         name = Path(first).name
         if name not in _DELETE_COMMANDS and name != "cd":
+            if _CHANGES_DIR.search(segment):
+                return None  # a directory change it can't follow ("(cd x", "do cd x")
+            if ("$(" in segment or "`" in segment) and _DELETES.search(segment):
+                return None  # a delete inside $(...) or backticks: keep the block
             rest.append(segment)
             continue
         try:

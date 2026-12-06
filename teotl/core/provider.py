@@ -237,8 +237,18 @@ class AnthropicProvider(Provider):
         self,
         model: str = DEFAULT_MODEL,
         api_key: str | None = None,
-        max_tokens: int = 8192,
+        max_tokens: int = 16_000,
+        timeout: float = 300.0,
+        max_retries: int = 2,
     ) -> None:
+        """
+        Args:
+            max_tokens: Output limit per response. Thinking counts toward it, so too low
+                a limit cuts responses off (the agent then asks for a shorter one).
+            timeout: Seconds to wait for one response before retrying, so a stuck
+                request can't use up a run's time.
+            max_retries: Retries after a timeout, connection error or overload.
+        """
         try:
             import anthropic
         except ImportError:
@@ -248,7 +258,9 @@ class AnthropicProvider(Provider):
 
         self.model = model
         self.max_tokens = max_tokens
-        self.client = anthropic.AsyncAnthropic(api_key=api_key)
+        self.client = anthropic.AsyncAnthropic(
+            api_key=api_key, timeout=timeout, max_retries=max_retries
+        )
 
     async def complete(
         self,
@@ -306,6 +318,7 @@ class AnthropicProvider(Provider):
             raw=response,
             # Echo blocks back unchanged: thinking blocks must not be dropped or edited
             assistant_content=[block.to_dict() for block in response.content],
+            truncated=getattr(response, "stop_reason", None) == "max_tokens",
         )
 
     @property
@@ -376,7 +389,8 @@ class OpenAIProvider(Provider):
         content = choice.message.content or ""
         tool_calls = []
 
-        if choice.message.tool_calls:
+        truncated = getattr(choice, "finish_reason", None) == "length"
+        if choice.message.tool_calls and not truncated:  # cut-off arguments aren't valid JSON
             for tc in choice.message.tool_calls:
                 tool_calls.append(
                     ToolCall(
@@ -395,6 +409,7 @@ class OpenAIProvider(Provider):
                 "output_tokens": response.usage.completion_tokens if response.usage else 0,
             },
             raw=response,
+            truncated=truncated,
         )
 
     @property

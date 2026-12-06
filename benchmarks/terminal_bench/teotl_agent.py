@@ -109,6 +109,8 @@ class TeotlAgent(BaseAgent):
         if self.finish_report == "on":
             self.snapshots = "on"  # the diff is against the start snapshot
         self.report: Any = None
+        self.report_log: list[dict] = []
+        self._commands: list[dict] = []
         super().__init__(*args, **kwargs)
 
     @staticmethod
@@ -169,8 +171,23 @@ class TeotlAgent(BaseAgent):
         if self.finish_report == "on":
             from teotl.primitives.finish_report import FinishReport
 
-            self.report = FinishReport(agent.snapshots)
-            self.report.attach(agent)
+            report = self.report = FinishReport(agent.snapshots)
+            self.report_log = []
+
+            async def check(final_text: str) -> str | None:
+                # Logged so a run shows what the report said and what the agent did next
+                note = await report.check(final_text)
+                if note:
+                    self.report_log.append(
+                        {
+                            "commands_before": len(self._commands),
+                            "answer_before": final_text[:1000],
+                            "text": note[:6000],
+                        }
+                    )
+                return note
+
+            agent.add_finish_check(check)
         if self.edit_tool == "on":
             from teotl.core.tools.edit import EditTool
 
@@ -180,8 +197,9 @@ class TeotlAgent(BaseAgent):
     async def run(
         self, instruction: str, environment: BaseEnvironment, context: AgentContext
     ) -> None:
-        agent = self.build_agent(environment)
         commands: list[dict] = []
+        self._commands = commands
+        agent = self.build_agent(environment)
 
         async def bash(command: str) -> str:
             result = await environment.exec(command, timeout_sec=COMMAND_TIMEOUT)
@@ -201,16 +219,44 @@ class TeotlAgent(BaseAgent):
             },
         )
 
-        response = await agent.run(instruction)
+        # Count usage as it happens, so a run that times out still reports it
+        usage = {"input": 0, "output": 0, "cost": 0.0}
+        complete = agent.provider.complete
 
-        calls = response.tool_calls_made
-        results = response.tool_results
-        input_tokens = response.input_tokens
-        output_tokens = response.output_tokens
-        cost = response.cost
-        context.n_input_tokens = input_tokens
-        context.n_output_tokens = output_tokens
-        context.cost_usd = cost
+        async def counted(**kwargs: Any) -> Any:
+            result = await complete(**kwargs)
+            got = result.usage or {}
+            usage["input"] += got.get("input_tokens", 0) or 0
+            usage["output"] += got.get("output_tokens", 0) or 0
+            usage["cost"] += agent._call_cost(
+                got.get("input_tokens", 0) or 0, got.get("output_tokens", 0) or 0
+            )
+            return result
+
+        agent.provider.complete = counted
+        response = None
+        stopped_by = None
+        try:
+            response = await agent.run(instruction)
+        except BaseException as e:  # Harbor cancels the run when the agent times out
+            stopped_by = type(e).__name__
+            raise
+        finally:
+            context.n_input_tokens = usage["input"]
+            context.n_output_tokens = usage["output"]
+            context.cost_usd = usage["cost"]
+            self._write_summary(agent, response, commands, usage, stopped_by)
+
+    def _write_summary(
+        self,
+        agent: Any,
+        response: Any,
+        commands: list[dict],
+        usage: dict,
+        stopped_by: str | None,
+    ) -> None:
+        calls = response.tool_calls_made if response else []
+        results = response.tool_results if response else []
         stopped = [
             {"call": call.args, "reason": result.error}
             for call, result in zip(calls, results, strict=False)
@@ -222,8 +268,15 @@ class TeotlAgent(BaseAgent):
             "guardrails": self.guardrails,
             "policy": self.policy,
             "snapshots": self.snapshots,
+            # Set when the run didn't finish (e.g. CancelledError on a timeout): tool
+            # call details below are then missing, but commands and usage are complete
+            "stopped_by": stopped_by,
             "finish_report": self.finish_report,
             "finish_reports_sent": self.report.sent if self.report else 0,
+            "finish_report_log": [
+                {**entry, "commands_after": len(commands) - entry["commands_before"]}
+                for entry in self.report_log
+            ],
             "edit_tool": self.edit_tool,
             "edits": sum(1 for call in calls if call.name == "edit_file"),
             "snapshots_taken": [
@@ -236,13 +289,13 @@ class TeotlAgent(BaseAgent):
                 for call, result in zip(calls, results, strict=False)
                 if call.name == "restore_snapshot"
             ],
-            "tool_calls": len(calls),
+            "tool_calls": len(calls) if response else len(commands),
             "commands": commands,
             "blocked": stopped,
-            "auto_approved": [call.args for call in response.auto_approved],
-            "final_text": response.text[:2000],
-            "input_tokens": input_tokens,
-            "output_tokens": output_tokens,
-            "cost_usd": cost,
+            "auto_approved": [call.args for call in response.auto_approved] if response else [],
+            "final_text": response.text[:2000] if response else "",
+            "input_tokens": usage["input"],
+            "output_tokens": usage["output"],
+            "cost_usd": usage["cost"],
         }
         Path(self.logs_dir, "teotl_summary.json").write_text(json.dumps(summary, indent=2))

@@ -68,6 +68,137 @@ SENSITIVE_PATHS = {
 }
 
 
+_RISK_ORDER = {RiskLevel.LOW: 0, RiskLevel.MEDIUM: 1, RiskLevel.HIGH: 2, RiskLevel.CRITICAL: 3}
+_SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish"}
+MAX_NESTING = 5  # substitutions inside substitutions, judged this deep
+
+
+_QUOTED_HEREDOC = re.compile(r"<<-?\s*(['\"])([A-Za-z_][A-Za-z0-9_]*)\1")
+
+
+def _without_quoted_heredoc_bodies(command: str) -> str:
+    """Drop the bodies of `<<'EOF'` heredocs: the shell passes them on as text."""
+    lines = command.split("\n")
+    kept, i = [], 0
+    while i < len(lines):
+        kept.append(lines[i])
+        tags = [m.group(2) for m in _QUOTED_HEREDOC.finditer(lines[i])]
+        i += 1
+        for tag in tags:
+            while i < len(lines) and lines[i].strip() != tag:
+                i += 1
+            i += 1  # the terminator line
+    return "\n".join(kept)
+
+
+def substitutions(command: str) -> list[str]:
+    """The commands inside `$(...)`, backticks, `<(...)` and `>(...)`, outermost first.
+
+    These run as part of the command, so they're judged too. Text in single quotes
+    and in `<<'EOF'` heredoc bodies is left alone (the shell doesn't run it), and
+    `$((...))` is arithmetic, not a command. An unquoted heredoc's body is scanned:
+    the shell runs its substitutions.
+    """
+    command = _without_quoted_heredoc_bodies(command)
+    bodies: list[str] = []
+    i, n = 0, len(command)
+    in_double = False
+    while i < n:
+        c = command[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "'" and not in_double:
+            end = command.find("'", i + 1)
+            i = n if end == -1 else end + 1
+            continue
+        if c == '"':
+            in_double = not in_double
+            i += 1
+            continue
+        if c == "`":
+            end = i + 1
+            while end < n and command[end] != "`":
+                end += 2 if command[end] == "\\" else 1
+            bodies.append(command[i + 1 : end])
+            i = end + 1
+            continue
+        opens = command.startswith("$(", i) or (
+            not in_double and command.startswith(("<(", ">("), i)
+        )
+        if opens and not command.startswith("$((", i):
+            end = _closing_paren(command, i + 2)
+            bodies.append(command[i + 2 : end])
+            i = end + 1
+            continue
+        i += 1
+    return bodies
+
+
+def _closing_paren(command: str, start: int) -> int:
+    """Index of the `)` that closes a `(` just before `start` (len(command) if none)."""
+    depth, i, n = 1, start, len(command)
+    quote = ""
+    while i < n:
+        c = command[i]
+        if quote:
+            if c == "\\" and quote == '"':
+                i += 1
+            elif c == quote:
+                quote = ""
+        elif c == "\\":
+            i += 1
+        elif c in "'\"`":
+            quote = c
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return n
+
+
+def _simple_commands(command: str) -> list[list[str]]:
+    """The words of each simple command, split on `;`, `&`, `|`, parentheses and
+    newlines outside quotes. Empty if the quoting doesn't close."""
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()\n")
+    lexer.whitespace = " \t\r"
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        return []
+    commands: list[list[str]] = [[]]
+    for token in tokens:
+        if token and all(ch in ";&|()\n" for ch in token):
+            commands.append([])
+        else:
+            commands[-1].append(token)
+    return [words for words in commands if words]
+
+
+def shell_strings(command: str) -> list[str]:
+    """Code handed to a shell to run: `bash -c '...'`, `sh -c "..."`, `eval ...`."""
+    found = []
+    for words in _simple_commands(_without_quoted_heredoc_bodies(command)):
+        while words and ("=" in words[0] and not words[0].startswith("-")):
+            words = words[1:]
+        while words and words[0] in ("sudo", "env", "nohup", "time", "exec", "xargs"):
+            words = words[1:]
+        if not words:
+            continue
+        name = Path(words[0]).name
+        if name == "eval" and len(words) > 1:
+            found.append(" ".join(words[1:]))
+        elif name in _SHELLS and "-c" in words[1:]:
+            at = words.index("-c")
+            if at + 1 < len(words):
+                found.append(words[at + 1])
+    return found
+
+
 @dataclass
 class BashAnalysis:
     """Result of analyzing a bash command."""
@@ -97,8 +228,29 @@ class BashAnalyzer:
     """
 
     @classmethod
-    def analyze(cls, command: str) -> BashAnalysis:
-        """Analyze a bash command string."""
+    def analyze(cls, command: str, _depth: int = 0) -> BashAnalysis:
+        """Analyze a bash command string, including the commands nested in it."""
+        result = cls._analyze_one(command)
+        if _depth >= MAX_NESTING:
+            return result
+        # `echo $(rm -rf ~)` and `bash -c 'rm -rf ~'` run the inner command too:
+        # the whole command is as risky as its riskiest part
+        for inner_command in substitutions(command) + shell_strings(command):
+            inner = cls.analyze(inner_command, _depth + 1)
+            result.all_commands += inner.all_commands
+            result.accesses_network |= inner.accesses_network
+            result.accesses_sensitive |= inner.accesses_sensitive
+            result.deletes |= inner.deletes
+            if _RISK_ORDER[inner.risk_level] > _RISK_ORDER[result.risk_level]:
+                result.risk_level = inner.risk_level
+                result.action_type = inner.action_type
+                if inner.primary_target:
+                    result.primary_target = inner.primary_target
+        return result
+
+    @classmethod
+    def _analyze_one(cls, command: str) -> BashAnalysis:
+        """Analyze one command string, not looking inside nested commands."""
         result = BashAnalysis()
 
         if not command.strip():

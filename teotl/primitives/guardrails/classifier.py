@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from teotl.core.types import Action, ActionType, RiskLevel, ToolCall
+from teotl.core.types import SHELL_TOOLS, Action, ActionType, RiskLevel, ToolCall
 
 
 def classify(tool_call: ToolCall, tool_risk: dict[str, RiskLevel] | None = None) -> Action:
@@ -13,7 +13,7 @@ def classify(tool_call: ToolCall, tool_risk: dict[str, RiskLevel] | None = None)
     goes through classification before policy evaluation. `tool_risk` holds
     risk levels declared for custom tools; undeclared tools are low risk.
     """
-    if tool_call.name == "bash":
+    if tool_call.name in SHELL_TOOLS:
         return classify_bash(tool_call.args.get("command", ""))
     elif tool_call.name in ("write_file", "create_file", "str_replace", "edit_file"):
         return Action(

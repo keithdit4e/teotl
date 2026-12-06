@@ -11,6 +11,7 @@ from typing import Any
 
 from teotl.core.paths import teotl_home
 from teotl.core.types import (
+    SHELL_TOOLS,
     UI,
     Action,
     Decision,
@@ -226,7 +227,7 @@ class GuardrailEngine:
             return Decision.BLOCK
         if "allow" in matched:
             return Decision.ALLOW
-        if tool_call.name == "bash":
+        if tool_call.name in SHELL_TOOLS:
             command = str(tool_call.args.get("command", "")).strip()
             commands = self.rules.get("commands") or {}
             if any(fnmatch(command, p) for p in commands.get("block", [])):
@@ -246,7 +247,7 @@ class GuardrailEngine:
         as the standard preset's "rm -rf /", which matches `rm -rf /app/build` too):
         if the rest isn't blocked, the deletes were why.
         """
-        if tool_call.name != "bash" or not self.workspace:
+        if tool_call.name not in SHELL_TOOLS or not self.workspace:
             return decision
         from teotl.primitives.guardrails.unattended import (
             parts_to_judge,
@@ -298,7 +299,7 @@ class GuardrailEngine:
 
     def _describe_action(self, action: Action, tool_call: ToolCall) -> str:
         """Generate a human-readable description of the action."""
-        if tool_call.name == "bash":
+        if tool_call.name in SHELL_TOOLS:
             cmd = tool_call.args.get("command", "")
             if len(cmd) > 80:
                 cmd = cmd[:77] + "..."

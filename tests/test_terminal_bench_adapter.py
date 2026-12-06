@@ -247,3 +247,24 @@ async def test_a_run_that_times_out_still_writes_its_summary(tmp_path, monkeypat
     assert summary["commands"][0]["command"] == "ls /app" and summary["tool_calls"] == 1
     assert summary["input_tokens"] == 1000 and context.n_input_tokens == 1000
     assert summary["cost_usd"] > 0 and context.cost_usd == summary["cost_usd"]
+
+
+@pytest.mark.asyncio
+async def test_jobs_run_in_the_container(tmp_path, monkeypatch):
+    container = LocalContainer(tmp_path)
+    monkeypatch.setattr(teotl_agent, "JOB_STORE", str(tmp_path / "jobs"))
+    model = Steps(
+        ("start_job", {"command": "sleep 1; echo built > /app/out.txt", "name": "build"}),
+        ("wait_job", {"name": "build", "seconds": 30}),
+        "done",
+    )
+    monkeypatch.setattr(teotl_agent, "make_provider", lambda name: model)
+    agent = teotl_agent.TeotlAgent(logs_dir=tmp_path / "logs", model_name="x/y", jobs="on")
+    context = SimpleNamespace(n_input_tokens=None, n_output_tokens=None, cost_usd=None)
+    await agent.run("build it", container, context)
+
+    assert "finished, exit code 0" in model.prompts[2][0]["content"]  # wait_job's result
+    assert (container.app / "out.txt").read_text() == "built\n"
+    summary = json.loads((tmp_path / "logs" / "teotl_summary.json").read_text())
+    (job,) = summary["jobs_started"]
+    assert summary["jobs"] == "on" and job["name"] == "build" and job["exit_code"] == 0

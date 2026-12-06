@@ -27,6 +27,9 @@ Agent options (--ak key=value):
                 (teotl.primitives.finish_report; turns snapshots on)
     edit_tool   "off" (default) or "on": an edit_file tool that replaces exact text
                 (teotl.core.tools.edit)
+    jobs        "off" (default) or "on": start_job / job_status / wait_job / stop_job
+                for long commands, run in the background in the container
+                (teotl.core.tools.jobs)
 
 These are harness changes, not prompt tips: the copies, the report and the edit
 rules apply whether or not the model thinks to.
@@ -55,7 +58,8 @@ COMMAND_TIMEOUT = 600  # seconds per command
 WORKSPACE = ["/app", "/tmp"]  # where Terminal-Bench tasks work, and scratch space
 DEFAULT_MODEL = "anthropic/claude-haiku-5-5"
 SNAPSHOT_FOLDERS = ["/app"]  # the task folder (not /tmp: that's scratch space)
-SNAPSHOT_STORE = "/var/tmp/teotl-snapshots"  # in the container, outside the workspace
+SNAPSHOT_STORE = "/var/tmp/teotl-snapshots"
+JOB_STORE = "/var/tmp/teotl-jobs"  # job logs, also outside /app
 
 
 def make_provider(model_name: str | None) -> Any:
@@ -106,6 +110,8 @@ class TeotlAgent(BaseAgent):
             raise ValueError(f"snapshots must be 'on' or 'off', not {self.snapshots!r}")
         self.finish_report = _on_off(kwargs.pop("finish_report", "off"), "finish_report")
         self.edit_tool = _on_off(kwargs.pop("edit_tool", "off"), "edit_tool")
+        self.jobs = _on_off(kwargs.pop("jobs", "off"), "jobs")
+        self.job_tools: Any = None
         if self.finish_report == "on":
             self.snapshots = "on"  # the diff is against the start snapshot
         self.report: Any = None
@@ -192,6 +198,12 @@ class TeotlAgent(BaseAgent):
             from teotl.core.tools.edit import EditTool
 
             EditTool(run=run_in_container, cwd="/app").attach(agent)
+        if self.jobs == "on":
+            from teotl.core.tools.jobs import Jobs
+
+            self.job_tools = Jobs(run=run_in_container, cwd="/app", store=JOB_STORE)
+            agent.jobs = self.job_tools
+            self.job_tools.attach(agent)
         return agent
 
     async def run(
@@ -279,6 +291,8 @@ class TeotlAgent(BaseAgent):
             ],
             "edit_tool": self.edit_tool,
             "edits": sum(1 for call in calls if call.name == "edit_file"),
+            "jobs": self.jobs,
+            "jobs_started": self.job_tools.summary() if self.job_tools else [],
             "snapshots_taken": [
                 {"path": c.path, "before": c.reason}
                 for c in (agent.snapshots.copies if agent.snapshots else [])

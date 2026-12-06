@@ -35,6 +35,8 @@ from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import Any
 
+from teotl.core.types import SHELL_TOOLS
+
 logger = logging.getLogger(__name__)
 
 Runner = Callable[[str], Awaitable[tuple[int, str]]]
@@ -229,7 +231,7 @@ class Snapshots:
 
     def paths_in(self, call: Any) -> list[str]:
         """Workspace paths a tool call names (absolute, inside a root, not a root)."""
-        if call.name == "bash":
+        if call.name in SHELL_TOOLS:
             texts = [str(call.args.get("command", ""))]
         else:
             texts = list(_strings(call.args))
@@ -390,7 +392,7 @@ class Snapshots:
 
 def describe(call: Any) -> str:
     """A short description of a tool call, for the snapshot list."""
-    if call.name == "bash":
+    if call.name in SHELL_TOOLS:
         command = " ".join(str(call.args.get("command", "")).split())
         return f"`{command[:80]}{'...' if len(command) > 80 else ''}`"
     return f"the {call.name} call"

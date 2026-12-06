@@ -396,6 +396,10 @@ class TestWorkspaceDeletesInRealCommands:
             # blocked by a rule matching `rm -rf` anywhere, not by its classification
             "cd {p} && md5sum *.DAT > {p}/before.md5 && python3 program.py; echo rc=$?; "
             "rm -rf {p}/__pycache__; ls {p}",
+            # backslash-newline continuations, and $(...) elsewhere in the command
+            "rm -rf {p}/edge && mkdir -p {p}/edge/in && cd {p}/edge/in && \\\n"
+            "for i in $(seq 1 3); do head -c $((RANDOM*2)) /dev/urandom > f$i.dat; done && \\\n"
+            'find . -type d | while read d; do echo "$(ls -A "$d" | wc -l) $d"; done',
         ],
     )
     @pytest.mark.asyncio
@@ -415,6 +419,11 @@ class TestWorkspaceDeletesInRealCommands:
             "rm -rf {p}/build & rm -rf ~",
             "rm -rf {p}/build && bash <<'EOF'\nrm -rf ~\nEOF",  # what the heredoc runs
             'rm -rf {p}/build; echo "$(rm -rf ~)"',
+            "rm -rf {p}/build; echo `rm -rf ~`",
+            # the shell is somewhere else when the second delete runs
+            "rm -rf {p}/build; (cd / && rm -rf etc)",
+            "rm -rf {p}/build; for d in a; do cd /; rm -rf etc; done",
+            "rm -rf {p}/build && echo $(cd /; rm -rf etc)",
         ],
     )
     @pytest.mark.asyncio

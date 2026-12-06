@@ -157,6 +157,9 @@ class CompletionResult:
     # Provider-native assistant blocks to send back verbatim in tool loops
     # (e.g. Claude thinking blocks, which the API requires unchanged)
     assistant_content: list[dict[str, Any]] | None = None
+    # True when the response stopped at the output-token limit: it is incomplete,
+    # and any tool call in it may be missing arguments
+    truncated: bool = False
 
 
 # ---------------------------------------------------------------------------

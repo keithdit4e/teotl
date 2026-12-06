@@ -215,3 +215,35 @@ async def test_finish_report_and_edit_tool_in_the_container(tmp_path, monkeypatc
     (entry,) = summary["finish_report_log"]  # what the report said and what came next
     assert entry["answer_before"] == "all done" and "/app/run.sh.bak" in entry["text"]
     assert entry["commands_before"] == 1 and entry["commands_after"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_times_out_still_writes_its_summary(tmp_path, monkeypatch):
+    import asyncio
+
+    class Hangs(Steps):
+        model = model_name = "claude-haiku-5-5"  # priced, so cost is counted
+
+        async def complete(self, messages=None, **kwargs):
+            if self.steps:
+                result = await super().complete(messages=messages, **kwargs)
+                result.usage = {"input_tokens": 1000, "output_tokens": 100}
+                return result
+            await asyncio.sleep(60)  # a request that never comes back
+
+    container = LocalContainer(tmp_path)
+    monkeypatch.setattr(
+        teotl_agent, "make_provider", lambda name: Hangs(("bash", {"command": "ls /app"}))
+    )
+    agent = teotl_agent.TeotlAgent(
+        logs_dir=tmp_path / "logs", model_name="anthropic/claude-haiku-5-5"
+    )
+    context = SimpleNamespace(n_input_tokens=None, n_output_tokens=None, cost_usd=None)
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(agent.run("look", container, context), timeout=1)
+
+    summary = json.loads((tmp_path / "logs" / "teotl_summary.json").read_text())
+    assert summary["stopped_by"] == "CancelledError"
+    assert summary["commands"][0]["command"] == "ls /app" and summary["tool_calls"] == 1
+    assert summary["input_tokens"] == 1000 and context.n_input_tokens == 1000
+    assert summary["cost_usd"] > 0 and context.cost_usd == summary["cost_usd"]

@@ -52,7 +52,7 @@ _FILE_COMMANDS = frozenset(
 # Commands that only read or report (arguments may be anything); fine to chain
 _NEUTRAL_COMMANDS = frozenset({"true", "echo", "printf", "pwd", "ls"})
 _FILE_TOOLS = frozenset(
-    {"write_file", "create_file", "str_replace", "edit_file", "read_file", "view"}
+    {"write_file", "create_file", "str_replace", "edit_file", "read_file", "view", "view_image"}
 )
 
 

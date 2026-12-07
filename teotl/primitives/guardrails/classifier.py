@@ -51,7 +51,7 @@ def classify(tool_call: ToolCall, tool_risk: dict[str, RiskLevel] | None = None)
             risk=(tool_risk or {}).get(target, RiskLevel.HIGH),
             details={"tool": target, "args": tool_call.args.get("args") or {}, "mcp": True},
         )
-    elif tool_call.name in ("read_file", "view"):
+    elif tool_call.name in ("read_file", "view", "view_image"):
         return Action(
             type=ActionType.READ,
             target=tool_call.args.get("path", ""),

@@ -76,6 +76,26 @@ def shell_command(tool_name: str, args: dict[str, Any]) -> str:
 
 
 @dataclass
+class Image:
+    """An image a tool hands to the model (base64, as the providers take it)."""
+
+    media_type: str  # image/png, image/jpeg, image/gif or image/webp
+    data: str  # base64
+    label: str = ""  # what it is, e.g. "plot.png (800x600)"; shown once it's dropped
+
+
+@dataclass
+class ToolOutput:
+    """What a tool returns when its result includes images."""
+
+    text: str
+    images: list[Image] = field(default_factory=list)
+
+    def __str__(self) -> str:
+        return self.text
+
+
+@dataclass
 class ToolResult:
     """Result of executing a tool call."""
 
@@ -83,6 +103,7 @@ class ToolResult:
     output: str = ""
     error: str | None = None
     is_error: bool = False
+    images: list[Image] = field(default_factory=list)
 
 
 @dataclass

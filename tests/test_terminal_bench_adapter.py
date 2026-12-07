@@ -289,3 +289,22 @@ async def test_terminal_sessions_run_in_the_container(tmp_path, monkeypatch):
     (session,) = summary["terminal_sessions"]
     assert summary["terminals"] == "on" and session["name"] == "sh"
     assert session["closed"] == "closed because the run ended"
+
+
+@pytest.mark.asyncio
+async def test_view_image_reads_from_the_container(tmp_path, monkeypatch):
+    from tests.core.test_view_image import png
+
+    container = LocalContainer(tmp_path)
+    (container.app / "chart.png").write_bytes(png(4, 3))
+    model = Steps(("view_image", {"path": "/app/chart.png"}), "done")
+    monkeypatch.setattr(teotl_agent, "make_provider", lambda name: model)
+    agent = teotl_agent.TeotlAgent(logs_dir=tmp_path / "logs", model_name="x/y", view_image="on")
+    context = SimpleNamespace(n_input_tokens=None, n_output_tokens=None, cost_usd=None)
+    await agent.run("look", container, context)
+
+    result = model.prompts[1][0]  # the tool result the model got
+    assert result["content"][-1]["type"] == "image"
+    summary = json.loads((tmp_path / "logs" / "teotl_summary.json").read_text())
+    (viewed,) = summary["images_viewed"]
+    assert summary["view_image"] == "on" and viewed["label"] == "chart.png (4x3)"

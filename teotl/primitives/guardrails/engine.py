@@ -18,6 +18,7 @@ from teotl.core.types import (
     EventResult,
     RiskLevel,
     ToolCall,
+    shell_command,
 )
 from teotl.primitives.guardrails.classifier import classify, classify_bash
 from teotl.primitives.guardrails.policy import Policy
@@ -228,7 +229,7 @@ class GuardrailEngine:
         if "allow" in matched:
             return Decision.ALLOW
         if tool_call.name in SHELL_TOOLS:
-            command = str(tool_call.args.get("command", "")).strip()
+            command = shell_command(tool_call.name, tool_call.args).strip()
             commands = self.rules.get("commands") or {}
             if any(fnmatch(command, p) for p in commands.get("block", [])):
                 return Decision.BLOCK
@@ -254,7 +255,7 @@ class GuardrailEngine:
             without_workspace_deletes,
         )
 
-        command = str(tool_call.args.get("command", ""))
+        command = shell_command(tool_call.name, tool_call.args)
         rest = without_workspace_deletes(command, self.workspace, Path.cwd().resolve())
         if rest is None:
             return decision
@@ -300,7 +301,7 @@ class GuardrailEngine:
     def _describe_action(self, action: Action, tool_call: ToolCall) -> str:
         """Generate a human-readable description of the action."""
         if tool_call.name in SHELL_TOOLS:
-            cmd = tool_call.args.get("command", "")
+            cmd = shell_command(tool_call.name, tool_call.args)
             if len(cmd) > 80:
                 cmd = cmd[:77] + "..."
             return f"Run command: {cmd}"

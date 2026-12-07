@@ -146,6 +146,9 @@ class Agent:
         # Background job tools: start_job, job_status, wait_job, stop_job
         # (teotl/core/tools/jobs.py). True, or a Jobs object
         jobs: bool | Any = False,
+        # Terminal session tools: terminal_open, terminal_send, terminal_read,
+        # terminal_close (teotl/core/tools/terminals.py). True, or a Terminals object
+        terminals: bool | Any = False,
         # Tools from MCP servers (see teotl/primitives/integrations/mcp_bridge.py)
         mcp_servers: Any = None,
         mcp_mode: str = "compact",
@@ -211,6 +214,12 @@ class Agent:
 
             self.jobs = jobs if isinstance(jobs, Jobs) else Jobs()
             self.jobs.attach(self)
+        self.terminals = None
+        if terminals:
+            from teotl.core.tools.terminals import Terminals
+
+            self.terminals = terminals if isinstance(terminals, Terminals) else Terminals()
+            self.terminals.attach(self)
 
         # Harness components (optional, for production safety)
         self.cost_tracker = cost_tracker

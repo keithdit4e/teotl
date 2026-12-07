@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Terminal sessions** (`Agent(terminals=True)`, or a `Terminals` object): `terminal_open`, `terminal_send`, `terminal_read` and `terminal_close` tools for programs that stay open between calls (REPLs, database shells, SSH, VM consoles, installers). `terminal_send` types keys (`C-c`, `C-u`, `Up`, `Tab`, ...) and/or a line followed by Enter, then waits until the output settles or `wait_for` text appears, and returns what the program printed. Harness rules: what is opened or typed is judged by the guardrails, snapshots and safe-zone checks exactly like a `bash` command, and the audit entry names the session; Enter is refused while text typed without Enter is waiting, so a line can't be assembled from pieces the guardrails didn't see whole; sessions are limited (`max_sessions`, default 4; `max_seconds`, default 3600), open sessions are listed when the agent says it's done, and every session, with every process under it, is closed when the run ends. Backed by tmux where available (with its own server and socket, never the user's), otherwise a small python3 pty helper or util-linux `script`; on this machine or, given a runner, wherever the agent's commands run.
+- **Passwords are not typed by default.** `terminal_send` refuses to type at a password prompt. `Terminals(allow_passwords=True)` adds a `terminal_password` tool that types a password read from `file:/path` or `env:NAME`, only at a password prompt; the password never appears in the tool call, the audit log or the conversation (it is masked in any output), and the tool asks first unless the agent's rules allow it.
+- Terminal-Bench adapter: `--ak terminals=on` (no password typing), with each session recorded in the trial summary.
+
+### Changed
+- `teotl.core.types.shell_command(tool, args)`: the command a shell-like tool runs, used by the guardrails, snapshots and safe-zone checks for `bash`, `start_job`, `terminal_open` and `terminal_send`. Background jobs' process-tree kill is now `teotl.core.tools.jobs.kill_tree`, shared with terminal sessions.
+
 ## [0.3.8] - 2026-12-07
 
 ### Added

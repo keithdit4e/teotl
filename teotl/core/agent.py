@@ -143,6 +143,9 @@ class Agent:
         finish_report: bool = False,
         # An edit_file tool that replaces exact text (teotl/core/tools/edit.py)
         edit_tool: bool = False,
+        # Background job tools: start_job, job_status, wait_job, stop_job
+        # (teotl/core/tools/jobs.py). True, or a Jobs object
+        jobs: bool | Any = False,
         # Tools from MCP servers (see teotl/primitives/integrations/mcp_bridge.py)
         mcp_servers: Any = None,
         mcp_mode: str = "compact",
@@ -168,6 +171,7 @@ class Agent:
         )
         self._tools: list[ToolDefinition] = tools or []
         self._finish_checks: list[Callable] = []
+        self._run_end_hooks: list[Callable] = []
         self._tool_handlers: dict[str, Callable] = {}
         self._commands: dict[str, Callable] = {}
 
@@ -201,6 +205,12 @@ class Agent:
             from teotl.core.tools.edit import EditTool
 
             EditTool().attach(self)
+        self.jobs = None
+        if jobs:
+            from teotl.core.tools.jobs import Jobs
+
+            self.jobs = jobs if isinstance(jobs, Jobs) else Jobs()
+            self.jobs.attach(self)
 
         # Harness components (optional, for production safety)
         self.cost_tracker = cost_tracker
@@ -312,6 +322,20 @@ class Agent:
         final answer stands. Checks may be sync or async.
         """
         self._finish_checks.append(check)
+
+    def add_run_end_hook(self, hook: Callable) -> None:
+        """Run `hook()` when a run ends, however it ends (an answer, an error, a
+        timeout that cancels it). Hooks may be sync or async."""
+        self._run_end_hooks.append(hook)
+
+    async def _run_end(self) -> None:
+        for hook in self._run_end_hooks:
+            try:
+                done = hook()
+                if inspect.isawaitable(done):
+                    await done
+            except Exception as e:  # cleanup must not hide the run's own result or error
+                logger.warning(f"Run end hook failed: {e}")
 
     async def _run_finish_checks(self, final_text: str) -> str | None:
         notes = []
@@ -528,6 +552,12 @@ class Agent:
         Returns:
             Response with the agent's final text and metadata.
         """
+        try:
+            return await self._run(message, ui=ui)
+        finally:
+            await self._run_end()
+
+    async def _run(self, message: str, *, ui: UI | None = None) -> Response:
         ui = ui or _HeadlessUI()
         from teotl.core.tools.os_sandbox import RUN_UNATTENDED
 

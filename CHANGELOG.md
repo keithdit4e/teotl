@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Background jobs** (`Agent(jobs=True)`, or a `Jobs` object): `start_job`, `job_status`, `wait_job` and `stop_job` tools for long commands (builds, training runs, servers). `start_job` returns at once and is judged by the guardrails, snapshots and safe-zone checks exactly like `bash` with the same command. `wait_job` waits up to N seconds (at most 300) and returns as soon as the job ends, instead of `sleep N; tail`. The harness enforces the limits: jobs running at once (`max_jobs`, default 4), run time per job (`max_seconds`, default 3600; a job past it is stopped), running jobs listed in a finish check when the agent says it's done, and every job stopped, with every process under it, when the run ends, even after an error or a cancelled run. Works on this machine or, given a runner, wherever the agent's commands run. Found on Terminal-Bench, where builds and training runs timed out while the agent polled with `sleep`.
+- `Agent.add_run_end_hook(fn)`: runs when a run ends, however it ends.
+- Terminal-Bench adapter: `--ak jobs=on`, with each job recorded in the trial summary.
+
 ## [0.3.7] - 2026-12-06
 
 ### Fixed

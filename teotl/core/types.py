@@ -64,6 +64,11 @@ class ToolErrorOutput(str):
     """
 
 
+# Tools whose `command` argument is a shell command, judged the same way by the
+# guardrails, snapshots and safe-zone checks
+SHELL_TOOLS = frozenset({"bash", "start_job"})
+
+
 @dataclass
 class ToolResult:
     """Result of executing a tool call."""

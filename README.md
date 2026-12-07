@@ -170,6 +170,8 @@ Built-in protections include:
 
 A **finish report** (`finish_report=True`, with snapshots) hands the model facts instead of asking it to "check your work": when it says it's done, it sees the real diff against the start of the run and any credentials left in the workspace, once, and can fix what it missed. An **`edit_file` tool** (`edit_tool=True`) changes only the exact text it's given, so an edit can't spill over the way a `sed` or script rewrite can.
 
+**Background jobs** (`jobs=True`) give the agent `start_job`, `job_status`, `wait_job` and `stop_job` for builds, training runs and servers, instead of blocking on `sleep 240; tail log`. `start_job` is judged by the guardrails exactly like the same command run with `bash`. The harness enforces the limits: how many jobs run at once, how long each may run, jobs still running are listed when the agent says it's done, and every job is stopped when the run ends, even after an error or a timeout.
+
 Per-agent `rules` can allow specific commands or tools (for example `git push origin main`). See [Unattended runs](docs/GUARDRAILS.md#unattended-runs).
 
 See [docs/GUARDRAILS.md](docs/GUARDRAILS.md).

@@ -294,16 +294,7 @@ class Jobs:
                 await self._kill(j, f"stopped by the harness: over the {self.max_seconds}s limit")
 
     async def _kill(self, job: Job, reason: str) -> None:
-        pid = job.pid
-        # Its process group if it has its own session, and every process under it
-        # (collected before killing, so none is orphaned and missed)
-        await self.run(
-            "tree() { echo $1; for c in $( (pgrep -P $1 || "
-            "awk -v p=$1 '$4==p{print $1}' /proc/[0-9]*/stat) 2>/dev/null); "
-            f"do tree $c; done; }}; pids=$(tree {pid}); "
-            f"kill -TERM -{pid} 2>/dev/null; kill -TERM $pids 2>/dev/null; sleep 1; "
-            f"kill -KILL -{pid} 2>/dev/null; kill -KILL $pids 2>/dev/null; true"
-        )
+        await kill_tree(self.run, job.pid)
         job.end(stopped=reason)
 
     async def _report(self, job: Job, lines: int) -> str:
@@ -329,6 +320,20 @@ class Jobs:
     def _unknown(self, name: str) -> str:
         names = ", ".join(self.jobs) or "none yet"
         return f"Error: no job named {name!r} (jobs: {names})."
+
+
+async def kill_tree(run: Runner, pid: int) -> None:
+    """End a process, its process group if it leads one, and every process under it.
+
+    The tree is collected before anything is killed, so no child is orphaned and missed.
+    """
+    await run(
+        "tree() { echo $1; for c in $( (pgrep -P $1 || "
+        "awk -v p=$1 '$4==p{print $1}' /proc/[0-9]*/stat) 2>/dev/null); "
+        f"do tree $c; done; }}; pids=$(tree {pid}); "
+        f"kill -TERM -{pid} 2>/dev/null; kill -TERM $pids 2>/dev/null; sleep 1; "
+        f"kill -KILL -{pid} 2>/dev/null; kill -KILL $pids 2>/dev/null; true"
+    )
 
 
 def _duration(seconds: int) -> str:

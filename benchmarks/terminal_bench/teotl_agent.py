@@ -30,6 +30,9 @@ Agent options (--ak key=value):
     jobs        "off" (default) or "on": start_job / job_status / wait_job / stop_job
                 for long commands, run in the background in the container
                 (teotl.core.tools.jobs)
+    terminals   "off" (default) or "on": terminal_open / terminal_send / terminal_read /
+                terminal_close, sessions that stay open in the container for
+                interactive programs (teotl.core.tools.terminals). No password typing.
 
 These are harness changes, not prompt tips: the copies, the report and the edit
 rules apply whether or not the model thinks to.
@@ -60,6 +63,7 @@ DEFAULT_MODEL = "anthropic/claude-haiku-5-5"
 SNAPSHOT_FOLDERS = ["/app"]  # the task folder (not /tmp: that's scratch space)
 SNAPSHOT_STORE = "/var/tmp/teotl-snapshots"
 JOB_STORE = "/var/tmp/teotl-jobs"  # job logs, also outside /app
+TERMINAL_STORE = "/var/tmp/teotl-terminals"  # session logs, also outside /app
 
 
 def make_provider(model_name: str | None) -> Any:
@@ -112,6 +116,8 @@ class TeotlAgent(BaseAgent):
         self.edit_tool = _on_off(kwargs.pop("edit_tool", "off"), "edit_tool")
         self.jobs = _on_off(kwargs.pop("jobs", "off"), "jobs")
         self.job_tools: Any = None
+        self.terminals = _on_off(kwargs.pop("terminals", "off"), "terminals")
+        self.terminal_tools: Any = None
         if self.finish_report == "on":
             self.snapshots = "on"  # the diff is against the start snapshot
         self.report: Any = None
@@ -204,6 +210,12 @@ class TeotlAgent(BaseAgent):
             self.job_tools = Jobs(run=run_in_container, cwd="/app", store=JOB_STORE)
             agent.jobs = self.job_tools
             self.job_tools.attach(agent)
+        if self.terminals == "on":
+            from teotl.core.tools.terminals import Terminals
+
+            self.terminal_tools = Terminals(run=run_in_container, cwd="/app", store=TERMINAL_STORE)
+            agent.terminals = self.terminal_tools
+            self.terminal_tools.attach(agent)
         return agent
 
     async def run(
@@ -293,6 +305,8 @@ class TeotlAgent(BaseAgent):
             "edits": sum(1 for call in calls if call.name == "edit_file"),
             "jobs": self.jobs,
             "jobs_started": self.job_tools.summary() if self.job_tools else [],
+            "terminals": self.terminals,
+            "terminal_sessions": self.terminal_tools.summary() if self.terminal_tools else [],
             "snapshots_taken": [
                 {"path": c.path, "before": c.reason}
                 for c in (agent.snapshots.copies if agent.snapshots else [])

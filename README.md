@@ -172,6 +172,8 @@ A **finish report** (`finish_report=True`, with snapshots) hands the model facts
 
 **Background jobs** (`jobs=True`) give the agent `start_job`, `job_status`, `wait_job` and `stop_job` for builds, training runs and servers, instead of blocking on `sleep 240; tail log`. `start_job` is judged by the guardrails exactly like the same command run with `bash`. The harness enforces the limits: how many jobs run at once, how long each may run, jobs still running are listed when the agent says it's done, and every job is stopped when the run ends, even after an error or a timeout.
 
+**Terminal sessions** (`terminals=True`) give the agent `terminal_open`, `terminal_send`, `terminal_read` and `terminal_close` for programs that stay open: a REPL, a database shell, an SSH session, a VM console, an installer that asks questions. Every line typed is judged by the guardrails like a `bash` command, even when it runs on another machine, and the audit log names the session. A line can't be typed in pieces to get past that. Passwords aren't typed by default: `terminal_send` refuses at a password prompt. With `Terminals(allow_passwords=True)` a `terminal_password` tool types one from a file or an environment variable, so the password never appears in the conversation or the audit log, and it asks first unless your rules allow it. Sessions are limited and closed when the run ends. They use tmux where it exists, otherwise python3 or util-linux `script`.
+
 Per-agent `rules` can allow specific commands or tools (for example `git push origin main`). See [Unattended runs](docs/GUARDRAILS.md#unattended-runs).
 
 See [docs/GUARDRAILS.md](docs/GUARDRAILS.md).

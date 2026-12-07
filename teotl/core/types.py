@@ -64,9 +64,15 @@ class ToolErrorOutput(str):
     """
 
 
-# Tools whose `command` argument is a shell command, judged the same way by the
-# guardrails, snapshots and safe-zone checks
-SHELL_TOOLS = frozenset({"bash", "start_job"})
+# Tools whose argument is a shell command (or a line typed into a terminal), judged
+# the same way by the guardrails, snapshots and safe-zone checks
+SHELL_TOOLS = frozenset({"bash", "start_job", "terminal_open", "terminal_send"})
+_COMMAND_ARG = {"terminal_send": "text"}
+
+
+def shell_command(tool_name: str, args: dict[str, Any]) -> str:
+    """The shell command a SHELL_TOOLS call runs (or the line it types)."""
+    return str(args.get(_COMMAND_ARG.get(tool_name, "command"), "") or "")
 
 
 @dataclass

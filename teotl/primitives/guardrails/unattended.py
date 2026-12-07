@@ -22,7 +22,7 @@ import shlex
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from teotl.core.types import SHELL_TOOLS
+from teotl.core.types import SHELL_TOOLS, shell_command
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -181,7 +181,7 @@ def inside_safe_zone(tool_name: str, args: dict[str, Any], zones: list[Path]) ->
         return (False, "no safe zone is set")
     cwd = Path.cwd().resolve()
     if tool_name in SHELL_TOOLS:
-        return _bash_inside_safe_zone(str(args.get("command", "")), zones, cwd)
+        return _bash_inside_safe_zone(shell_command(tool_name, args), zones, cwd)
     if tool_name in _FILE_TOOLS:
         path = _resolve(str(args.get("path", "")), cwd)
         if path is None:

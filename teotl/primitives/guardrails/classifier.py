@@ -2,7 +2,14 @@
 
 from __future__ import annotations
 
-from teotl.core.types import SHELL_TOOLS, Action, ActionType, RiskLevel, ToolCall
+from teotl.core.types import (
+    SHELL_TOOLS,
+    Action,
+    ActionType,
+    RiskLevel,
+    ToolCall,
+    shell_command,
+)
 
 
 def classify(tool_call: ToolCall, tool_risk: dict[str, RiskLevel] | None = None) -> Action:
@@ -14,7 +21,12 @@ def classify(tool_call: ToolCall, tool_risk: dict[str, RiskLevel] | None = None)
     risk levels declared for custom tools; undeclared tools are low risk.
     """
     if tool_call.name in SHELL_TOOLS:
-        return classify_bash(tool_call.args.get("command", ""))
+        action = classify_bash(shell_command(tool_call.name, tool_call.args))
+        if tool_call.name.startswith("terminal_"):
+            # Which session the line went to (it may run on another machine)
+            action.details["tool"] = tool_call.name
+            action.details["session"] = str(tool_call.args.get("name", ""))
+        return action
     elif tool_call.name in ("write_file", "create_file", "str_replace", "edit_file"):
         return Action(
             type=ActionType.WRITE,

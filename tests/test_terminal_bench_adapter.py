@@ -268,3 +268,24 @@ async def test_jobs_run_in_the_container(tmp_path, monkeypatch):
     summary = json.loads((tmp_path / "logs" / "teotl_summary.json").read_text())
     (job,) = summary["jobs_started"]
     assert summary["jobs"] == "on" and job["name"] == "build" and job["exit_code"] == 0
+
+
+@pytest.mark.asyncio
+async def test_terminal_sessions_run_in_the_container(tmp_path, monkeypatch):
+    container = LocalContainer(tmp_path)
+    monkeypatch.setattr(teotl_agent, "TERMINAL_STORE", str(tmp_path / "terms"))
+    model = Steps(
+        ("terminal_open", {"name": "sh"}),
+        ("terminal_send", {"name": "sh", "text": "x=41; echo $((x+1)) > out.txt"}),
+        "done",
+    )
+    monkeypatch.setattr(teotl_agent, "make_provider", lambda name: model)
+    agent = teotl_agent.TeotlAgent(logs_dir=tmp_path / "logs", model_name="x/y", terminals="on")
+    context = SimpleNamespace(n_input_tokens=None, n_output_tokens=None, cost_usd=None)
+    await agent.run("write it", container, context)
+
+    assert (container.app / "out.txt").read_text() == "42\n"
+    summary = json.loads((tmp_path / "logs" / "teotl_summary.json").read_text())
+    (session,) = summary["terminal_sessions"]
+    assert summary["terminals"] == "on" and session["name"] == "sh"
+    assert session["closed"] == "closed because the run ended"

@@ -136,6 +136,16 @@ async def test_limits(tmp_path):
         await terms.close_all()
 
 
+@pytest.mark.asyncio
+async def test_no_backend_says_what_to_install(tmp_path):
+    async def bare(command):  # an environment with none of the three
+        return (0, "") if "command -v" in command or "--version" in command else (1, "")
+
+    out = await Terminals(run=bare, store=str(tmp_path / ".t")).terminal_open()
+    assert out.startswith("Error: terminal sessions need tmux, python3")
+    assert "tmux works best" in out and "may need approval" in out
+
+
 def test_clean_text():
     raw = "\x1b]0;title\x07\x1b[1;32mgreen\x1b[0m\r\nabc\rX\r\nab\bc\x07\n"
     assert clean(raw) == "green\nXbc\nac\n"

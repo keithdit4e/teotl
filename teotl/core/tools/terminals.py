@@ -238,7 +238,10 @@ class Terminals:
         if backend is None:
             return (
                 "Error: terminal sessions need tmux, python3 or util-linux `script` where "
-                "commands run, and none was found."
+                "commands run, and none was found. tmux works best: it keeps a real "
+                "screen, which full-screen programs need. Installing one (for example "
+                "`apt-get install -y tmux` with bash) is checked by the guardrails like "
+                "any other command, so it may need approval."
             )
         q = shlex.quote
         base = f"{self.store}/{name}"

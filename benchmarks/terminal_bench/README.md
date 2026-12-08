@@ -69,6 +69,7 @@ Agent options, passed as `--ak key=value`:
 | `jobs` | `off` | `on` adds background job tools (`start_job`, `job_status`, `wait_job`, `stop_job`); jobs run in the container |
 | `terminals` | `off` | `on` adds terminal session tools (`terminal_open`, `terminal_send`, `terminal_read`, `terminal_close`) for interactive programs; sessions run in the container (tmux, else python3, else util-linux `script`). Passwords aren't typed |
 | `view_image` | `off` | `on` adds `view_image`: the model looks at an image file, or a video frame (needs ffmpeg in the container) |
+| `python_session` | `off` | `on` adds `python` and `python_reset`: code runs in a Python session that stays open in the container, so variables persist between calls |
 
 Models are named `vendor/model`: `anthropic/...`, `openai/...`, `gemini/...` or
 `ollama/...`, using the matching Teotl provider and its usual API key.

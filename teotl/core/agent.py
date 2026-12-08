@@ -215,6 +215,10 @@ class Agent:
         # A view_image tool: the model looks at an image file or a video frame
         # (teotl/core/tools/images.py). True, or a ViewImage object
         view_image: bool | Any = False,
+        # A python tool: code runs in a Python session that stays open for the run, so
+        # variables persist (teotl/core/tools/python_session.py). True, or a
+        # PythonSession object
+        python_session: bool | Any = False,
         # Tools from MCP servers (see teotl/primitives/integrations/mcp_bridge.py)
         mcp_servers: Any = None,
         mcp_mode: str = "compact",
@@ -292,6 +296,16 @@ class Agent:
 
             self.images = view_image if isinstance(view_image, ViewImage) else ViewImage()
             self.images.attach(self)
+        self.python_session = None
+        if python_session:
+            from teotl.core.tools.python_session import PythonSession
+
+            self.python_session = (
+                python_session
+                if isinstance(python_session, PythonSession)
+                else PythonSession()
+            )
+            self.python_session.attach(self)
 
         # Harness components (optional, for production safety)
         self.cost_tracker = cost_tracker

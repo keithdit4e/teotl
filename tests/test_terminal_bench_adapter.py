@@ -308,3 +308,26 @@ async def test_view_image_reads_from_the_container(tmp_path, monkeypatch):
     summary = json.loads((tmp_path / "logs" / "teotl_summary.json").read_text())
     (viewed,) = summary["images_viewed"]
     assert summary["view_image"] == "on" and viewed["label"] == "chart.png (4x3)"
+
+
+@pytest.mark.asyncio
+async def test_python_session_runs_in_the_container(tmp_path, monkeypatch):
+    container = LocalContainer(tmp_path)
+    monkeypatch.setattr(teotl_agent, "PYTHON_STORE", str(tmp_path / "py"))
+    model = Steps(
+        ("python", {"code": "x = 41"}),
+        # relative: the fake container maps /app in commands, not inside the encoded code
+        ("python", {"code": "open('out.txt', 'w').write(str(x + 1))"}),
+        "done",
+    )
+    monkeypatch.setattr(teotl_agent, "make_provider", lambda name: model)
+    agent = teotl_agent.TeotlAgent(
+        logs_dir=tmp_path / "logs", model_name="x/y", python_session="on"
+    )
+    context = SimpleNamespace(n_input_tokens=None, n_output_tokens=None, cost_usd=None)
+    await agent.run("compute", container, context)
+
+    assert (container.app / "out.txt").read_text() == "42"
+    summary = json.loads((tmp_path / "logs" / "teotl_summary.json").read_text())
+    assert summary["python_session"] == "on" and summary["python_calls"]["calls"] == 2
+    assert not (tmp_path / "py").exists()  # closed at the end of the run

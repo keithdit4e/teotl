@@ -26,6 +26,8 @@ def classify(tool_call: ToolCall, tool_risk: dict[str, RiskLevel] | None = None)
             # Which session the line went to (it may run on another machine)
             action.details["tool"] = tool_call.name
             action.details["session"] = str(tool_call.args.get("name", ""))
+        elif tool_call.name == "python":
+            action.details["tool"] = "python"  # run in the Python session, not a new process
         return action
     elif tool_call.name in ("write_file", "create_file", "str_replace", "edit_file"):
         return Action(

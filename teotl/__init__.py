@@ -2,7 +2,7 @@
 Teotl — A Python framework for building safe, memory-aware, context-efficient AI agents.
 """
 
-__version__ = "0.3.9"
+__version__ = "0.4.0"
 
 from teotl.core.agent import Agent
 from teotl.core.events import EventBus

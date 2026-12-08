@@ -18,6 +18,7 @@ from teotl.core.types import (
     ToolCall,
     ToolDefinition,
     ToolErrorOutput,
+    ToolOutput,
     ToolResult,
 )
 from teotl.primitives.guardrails.prompt_injection import (
@@ -60,6 +61,68 @@ def _add_user_text(messages: list[dict[str, Any]], text: str) -> None:
         content = [{"type": "text", "text": content}]
     # A new dict: the old one may also be held by the session
     messages[-1] = {**last, "content": [*content, {"type": "text", "text": text}]}
+
+
+# Images stay in the conversation until this many newer ones follow; each is resent
+# with every request, so older ones are replaced by a short note
+MAX_IMAGES_KEPT = 3
+IMAGE_DROPPED_NOTE = (
+    "(This image was removed from the conversation to save space; view it again if you need it.)"
+)
+
+
+_IMAGE_DATA = re.compile(r"'data': '[A-Za-z0-9+/=]{100,}'")
+
+
+def _result_content(result: ToolResult) -> str | list[dict[str, Any]]:
+    """A tool result as the model gets it: text, or text and image blocks."""
+    text = result.error if result.is_error else result.output
+    if not result.images or result.is_error:
+        return text or ""
+    blocks: list[dict[str, Any]] = [{"type": "text", "text": text}] if text else []
+    for image in result.images:
+        if image.label:
+            blocks.append({"type": "text", "text": f"Image: {image.label}"})
+        blocks.append(
+            {
+                "type": "image",
+                "source": {"type": "base64", "media_type": image.media_type, "data": image.data},
+            }
+        )
+    return blocks
+
+
+def _drop_old_images(messages: list[dict[str, Any]], keep: int = MAX_IMAGES_KEPT) -> None:
+    """Replace all but the newest `keep` images in the conversation with a note."""
+    seen = 0
+    for i in range(len(messages) - 1, -1, -1):
+        content = messages[i].get("content")
+        if not isinstance(content, list):
+            continue
+        changed = False
+        new_content = []
+        for block in reversed(content):
+            if isinstance(block, dict) and block.get("type") == "tool_result":
+                inner = block.get("content")
+                if isinstance(inner, list) and any(
+                    isinstance(b, dict) and b.get("type") == "image" for b in inner
+                ):
+                    kept = []
+                    for b in reversed(inner):
+                        if isinstance(b, dict) and b.get("type") == "image":
+                            seen += 1
+                            if seen > keep:
+                                b, changed = {"type": "text", "text": IMAGE_DROPPED_NOTE}, True
+                        kept.append(b)
+                    block = {**block, "content": list(reversed(kept))}
+            elif isinstance(block, dict) and block.get("type") == "image":
+                seen += 1
+                if seen > keep:
+                    block, changed = {"type": "text", "text": IMAGE_DROPPED_NOTE}, True
+            new_content.append(block)
+        if changed:
+            # New dicts: the old ones may also be held elsewhere
+            messages[i] = {**messages[i], "content": list(reversed(new_content))}
 
 
 class _HeadlessUI:
@@ -149,6 +212,9 @@ class Agent:
         # Terminal session tools: terminal_open, terminal_send, terminal_read,
         # terminal_close (teotl/core/tools/terminals.py). True, or a Terminals object
         terminals: bool | Any = False,
+        # A view_image tool: the model looks at an image file or a video frame
+        # (teotl/core/tools/images.py). True, or a ViewImage object
+        view_image: bool | Any = False,
         # Tools from MCP servers (see teotl/primitives/integrations/mcp_bridge.py)
         mcp_servers: Any = None,
         mcp_mode: str = "compact",
@@ -220,6 +286,12 @@ class Agent:
 
             self.terminals = terminals if isinstance(terminals, Terminals) else Terminals()
             self.terminals.attach(self)
+        self.images = None
+        if view_image:
+            from teotl.core.tools.images import ViewImage
+
+            self.images = view_image if isinstance(view_image, ViewImage) else ViewImage()
+            self.images.attach(self)
 
         # Harness components (optional, for production safety)
         self.cost_tracker = cost_tracker
@@ -751,9 +823,7 @@ class Agent:
                     {
                         "type": "tool_result",
                         "tool_use_id": tool_call.id,
-                        "content": tool_result.output
-                        if not tool_result.is_error
-                        else tool_result.error,
+                        "content": _result_content(tool_result),
                         "is_error": tool_result.is_error,
                     }
                 )
@@ -765,6 +835,7 @@ class Agent:
                     "content": tool_result_content,
                 }
             )
+            _drop_old_images(messages)
 
             # Auto-activate skills mentioned in assistant response
             await self._auto_activate_skills(result.content)
@@ -800,7 +871,8 @@ class Agent:
         if self.janitor:
             try:
                 # Estimate context size from messages
-                context_snapshot = str(messages)  # Rough estimate
+                # Rough estimate; image data isn't text, so it's left out
+                context_snapshot = _IMAGE_DATA.sub("'data': '<image>'", str(messages))
 
                 # Process turn (extracts decisions, stores as memories) - await async method
                 await self.janitor.after_turn(result.content, context_snapshot)
@@ -1465,6 +1537,10 @@ class Agent:
                 output = await output
             if isinstance(output, ToolErrorOutput):
                 result = ToolResult(call_id=tool_call.id, error=str(output), is_error=True)
+            elif isinstance(output, ToolOutput):
+                result = ToolResult(
+                    call_id=tool_call.id, output=output.text, images=list(output.images)
+                )
             else:
                 result = ToolResult(call_id=tool_call.id, output=str(output))
         except Exception as e:

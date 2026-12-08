@@ -42,6 +42,21 @@ def _text(blocks: list[dict[str, Any]]) -> str:
     return "".join(b.get("text", "") for b in blocks if b.get("type") == "text")
 
 
+def _images(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Image sources ({media_type, data}) in tool results and user blocks, in order."""
+    found = []
+    for b in blocks:
+        inner = _blocks(b.get("content")) if b.get("type") == "tool_result" else [b]
+        for i in inner:
+            source = i.get("source") or {}
+            if i.get("type") == "image" and source.get("type") == "base64":
+                found.append(source)
+    return found
+
+
+IMAGES_FOLLOW = "The image(s) from the tool results above:"
+
+
 def _result_text(block: dict[str, Any]) -> str:
     content = block.get("content", "")
     if isinstance(content, list):
@@ -80,6 +95,18 @@ def _to_openai_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
                             "content": _result_text(b),
                         }
                     )
+            # Tool messages can't hold images here: they follow as a user message
+            images = _images(blocks)
+            if images:
+                parts: list[dict[str, Any]] = [{"type": "text", "text": IMAGES_FOLLOW}]
+                parts += [
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:{i['media_type']};base64,{i['data']}"},
+                    }
+                    for i in images
+                ]
+                out.append({"role": "user", "content": parts})
             text = _text(blocks)
             if text:
                 out.append({"role": "user", "content": text})
@@ -112,6 +139,15 @@ def _to_ollama_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
                             "tool_name": names.get(b["tool_use_id"], ""),
                         }
                     )
+            images = _images(blocks)
+            if images:
+                out.append(
+                    {
+                        "role": "user",
+                        "content": IMAGES_FOLLOW,
+                        "images": [i["data"] for i in images],
+                    }
+                )
             text = _text(blocks)
             if text:
                 out.append({"role": "user", "content": text})
@@ -162,6 +198,15 @@ def _to_gemini_contents(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     if b["tool_use_id"] in gemini_ids:
                         response["id"] = gemini_ids[b["tool_use_id"]]
                     parts.append({"function_response": response})
+            for image in _images(blocks):
+                parts.append(
+                    {
+                        "inline_data": {
+                            "mime_type": image["media_type"],
+                            "data": base64.b64decode(image["data"]),
+                        }
+                    }
+                )
             text = _text(blocks)
             if text:
                 parts.append({"text": text})

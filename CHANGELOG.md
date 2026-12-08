@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`view_image` tool** (`Agent(view_image=True)`, or a `ViewImage` object): the model looks at an image file, or a frame of a video (`frame_at`, seconds; needs ffmpeg). PNG, JPEG, GIF and WebP up to 3.75 MB and 8000 pixels a side are sent as they are; anything else is converted to PNG (long side at most 1568) with ffmpeg or ImageMagick where the environment has one, or refused with the reason, and nothing is installed. It's a read: judged like `read_file`, the safe zone applies, and snapshots don't copy what it reads. Works on this machine or, given a runner, wherever the agent's commands run.
+- **Images in tool results**, for every provider. A tool returns `ToolOutput(text, images=[Image(media_type, data, label)])`; the model gets text and image blocks in the tool result (Anthropic), in a user message right after the tool messages (OpenAI, Ollama), or as `inline_data` in the same turn (Gemini). `ToolResult.images` holds them.
+- Only the newest 3 images (`MAX_IMAGES_KEPT`) stay in the conversation; older ones are replaced by a short note, since each image is sent again with every request. The context janitor's size estimate leaves image data out.
+- Terminal-Bench adapter: `--ak view_image=on`, with each image viewed recorded in the trial summary.
+
 ## [0.3.9] - 2026-12-07
 
 ### Added

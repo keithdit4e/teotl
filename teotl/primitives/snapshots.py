@@ -56,6 +56,10 @@ _GLOB = re.compile(r"[*?\[]")
 MAX_PATHS_PER_CALL = 20
 
 
+# Tools that only read the files they name
+_READ_ONLY_TOOLS = frozenset({"view_image"})
+
+
 async def run_here(command: str) -> tuple[int, str]:
     """Run a shell command on this machine."""
     process = await asyncio.create_subprocess_exec(
@@ -156,7 +160,8 @@ class Snapshots:
                 if not self._started:
                     self._started = True
                     await self._snapshot_roots()
-                await self._snapshot_paths(self.paths_in(call), call)
+                if call.name not in _READ_ONLY_TOOLS:  # nothing to restore after a read
+                    await self._snapshot_paths(self.paths_in(call), call)
         except Exception as e:  # a failed copy must not stop the agent
             logger.warning(f"Snapshot failed: {e}")
             self.skipped.append(f"(snapshot error: {e})")

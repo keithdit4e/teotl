@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Python session** (`Agent(python_session=True)`, or a `PythonSession` object): a `python` tool whose code runs in one Python process that stays open for the run, so variables, imports, functions and loaded data persist between calls, and the value of the last line is shown (`Out: ...`). It runs in the environment's own Python (`python3`, else `python`), on this machine or, given a runner, wherever the agent's commands run. Harness rules: the code is judged by the guardrails, snapshots and safe-zone checks exactly as `python3 -c '<code>'` with bash would be (high risk: asks first unless the agent's rules allow it), and the audit entry names the `python` tool; one call at a time, with a time limit (`timeout`, default 120 s, at most 600) after which the call is interrupted and the variables are kept, or, if the code won't stop, the session is ended and the result says the variables are gone; an exception, `exit()` or a syntax error leaves the session open; output is capped at 20,000 characters (the start and end kept), and includes what programs the code starts print; `input()` raises a clear error; the session, with every process under it, is closed when the run ends. `python_reset` ends it on request.
+- Terminal-Bench adapter: `--ak python_session=on`, with call counts, errors, timeouts and lost sessions in the trial summary.
+
+### Changed
+- `teotl.core.types.SHELL_TOOLS` includes `python`; `shell_command("python", args)` returns `python3 -c '<code>'`.
+
 ## [0.4.0] - 2026-12-07
 
 ### Added

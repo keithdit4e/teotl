@@ -35,6 +35,9 @@ Agent options (--ak key=value):
                 interactive programs (teotl.core.tools.terminals). No password typing.
     view_image  "off" (default) or "on": view_image, so the model can look at an image
                 file or a video frame in the container (teotl.core.tools.images)
+    python_session  "off" (default) or "on": a python tool whose code runs in a Python
+                session that stays open in the container, so variables persist between
+                calls (teotl.core.tools.python_session)
 
 These are harness changes, not prompt tips: the copies, the report and the edit
 rules apply whether or not the model thinks to.
@@ -67,6 +70,7 @@ SNAPSHOT_STORE = "/var/tmp/teotl-snapshots"
 JOB_STORE = "/var/tmp/teotl-jobs"  # job logs, also outside /app
 TERMINAL_STORE = "/var/tmp/teotl-terminals"  # session logs, also outside /app
 IMAGE_STORE = "/var/tmp/teotl-images"  # converted images and video frames
+PYTHON_STORE = "/var/tmp/teotl-python"  # the Python session's code and output
 
 
 def make_provider(model_name: str | None) -> Any:
@@ -123,6 +127,8 @@ class TeotlAgent(BaseAgent):
         self.terminal_tools: Any = None
         self.view_image = _on_off(kwargs.pop("view_image", "off"), "view_image")
         self.image_tool: Any = None
+        self.python_session = _on_off(kwargs.pop("python_session", "off"), "python_session")
+        self.python_tool: Any = None
         if self.finish_report == "on":
             self.snapshots = "on"  # the diff is against the start snapshot
         self.report: Any = None
@@ -227,6 +233,12 @@ class TeotlAgent(BaseAgent):
             self.image_tool = ViewImage(run=run_in_container, cwd="/app", store=IMAGE_STORE)
             agent.images = self.image_tool
             self.image_tool.attach(agent)
+        if self.python_session == "on":
+            from teotl.core.tools.python_session import PythonSession
+
+            self.python_tool = PythonSession(run=run_in_container, cwd="/app", store=PYTHON_STORE)
+            agent.python_session = self.python_tool
+            self.python_tool.attach(agent)
         return agent
 
     async def run(
@@ -320,6 +332,8 @@ class TeotlAgent(BaseAgent):
             "terminal_sessions": self.terminal_tools.summary() if self.terminal_tools else [],
             "view_image": self.view_image,
             "images_viewed": self.image_tool.viewed if self.image_tool else [],
+            "python_session": self.python_session,
+            "python_calls": self.python_tool.summary() if self.python_tool else {},
             "snapshots_taken": [
                 {"path": c.path, "before": c.reason}
                 for c in (agent.snapshots.copies if agent.snapshots else [])

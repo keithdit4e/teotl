@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-11
+
 ### Added
 - **`Agent(runner=..., workdir=...)`**: run the agent's commands somewhere else (a container, a VM, a remote host) by giving one async function that takes a shell command and returns `(exit code, output)`. The bash tool runs through it (in `workdir`, with `timeout` applied where the command runs when that program exists there), and so do the tools built from `True` (`edit_tool`, `jobs`, `terminals`, `view_image`, `python_session`), `snapshots=True` (the safe-zone folders, or `workdir`, as named there, with the store in `/var/tmp/teotl-snapshots/`) and skills. The OS sandbox doesn't apply: `sandbox` must be `"off"` or `"auto"`. Tools you build yourself with `run=` keep their own.
 

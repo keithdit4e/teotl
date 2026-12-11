@@ -103,6 +103,9 @@ class GuardrailEngine:
         # The commands named when a held tool is refused (a proxy can rename them)
         self.approve_command = "teotl mcp approve"
         self.review_command = "teotl mcp tools"
+        # Local MCP servers that run on the host while the agent's commands run
+        # somewhere else; their calls are audited with `runs_on: host`
+        self.mcp_on_host: set[str] = set()
 
     def set_tool_alias(self, tool_name: str, qualified: str) -> None:
         """Let rules name a tool by another name (an MCP tool's `server.tool`)."""
@@ -123,6 +126,8 @@ class GuardrailEngine:
 
         # 1. Classify the action
         action = classify(tool_call, tool_risk=self.tool_risk)
+        if self.mcp_on_host and self._mcp_server(tool_call) in self.mcp_on_host:
+            action.details["runs_on"] = "host"
 
         # 2. Check policy, then the agent's own rules. A block rule blocks anything;
         #    an allow rule only lifts "ask first" to "allow" (it can't unblock).
@@ -266,6 +271,13 @@ class GuardrailEngine:
             return decision
         logger.debug(f"Deletes inside the workspace, asking first: {command[:80]}")
         return Decision.CONFIRM
+
+    def _mcp_server(self, tool_call: ToolCall) -> str | None:
+        """The MCP server a call goes to, or None for other tools."""
+        if tool_call.name in ("mcp_execute", "mcp_discover"):
+            return str(tool_call.args.get("server", ""))
+        qualified = self.tool_aliases.get(tool_call.name)
+        return qualified.split(".", 1)[0] if qualified else None
 
     def _tool_names(self, tool_call: ToolCall, action: Action) -> set[str]:
         """Every name this call's tool goes by (MCP tools: also `server.tool`)."""

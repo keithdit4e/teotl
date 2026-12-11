@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import base64
+import io
 import logging
+import shlex
+import tarfile
+import uuid
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from teotl.core.paths import teotl_home
 from teotl.primitives.skills.loader import SkillLoader
@@ -13,6 +18,12 @@ if TYPE_CHECKING:
     from teotl.core.types import SkillFull, SkillMeta
 
 logger = logging.getLogger(__name__)
+
+# A skill copied to where the agent's commands run: at most this much
+MAX_COPY_BYTES = 5_000_000
+MAX_COPY_FILES = 500
+_CHUNK = 60_000  # base64 characters per command (command-line length limits)
+_SKIP = {"__pycache__", ".git", ".venv", "node_modules", ".DS_Store"}
 
 
 class SkillNotFound(Exception):
@@ -36,9 +47,34 @@ class SkillRegistry:
         instructions = await registry.activate("gmail")  # On-demand
     """
 
-    def __init__(self, enabled: list[str] | None = None) -> None:
+    def __init__(
+        self,
+        enabled: list[str] | None = None,
+        *,
+        run: Any = None,
+        store: str | None = None,
+        stage: Any = None,
+    ) -> None:
+        """
+        Args:
+            enabled: Skill names to register (None: all found).
+            run: When the agent's commands run somewhere else (a container, a VM),
+                runs a shell command there and returns (exit code, output). A skill's
+                folder is then copied there when it's loaded, and its instructions
+                name that copy, so its scripts and files can be used.
+            store: Folder for those copies, where commands run.
+            stage: For a Docker sandbox: a function returning (folder on this machine,
+                the same folder as the container sees it). A loaded skill is copied
+                into it.
+        """
         self.skills: dict[str, SkillMeta] = {}
         self.active: dict[str, SkillFull] = {}
+        self.run = run
+        self.store = store or f"/tmp/teotl-skills-{uuid.uuid4().hex[:8]}"
+        self.stage = stage
+        # Where each loaded skill's folder is where commands run, or why it isn't
+        self.copies: dict[str, str] = {}
+        self.copy_errors: dict[str, str] = {}
         self._discover(enabled)
 
     def _discover(self, enabled: list[str] | None) -> None:
@@ -110,7 +146,9 @@ class SkillRegistry:
         Returns the full instructions for injection into the conversation.
         """
         if skill_name in self.active:
-            return self._render(self.active[skill_name])
+            if self._elsewhere and skill_name not in self.copies:
+                await self._copy(skill_name, Path(self.skills[skill_name].path))
+            return self._render(self.active[skill_name], self._location(skill_name))
 
         meta = self.skills.get(skill_name)
         if not meta:
@@ -123,12 +161,103 @@ class SkillRegistry:
         self.active[skill_name] = full
 
         logger.info(f"Activated skill: {skill_name} ({len(full.instructions)} chars)")
-        return self._render(full)
+        if self._elsewhere and skill_name not in self.copies:
+            await self._copy(skill_name, Path(meta.path))
+        return self._render(full, self._location(skill_name))
+
+    @property
+    def _elsewhere(self) -> bool:
+        """Do the agent's commands run where this machine's skill folders can't be seen?"""
+        return self.run is not None or self.stage is not None
+
+    def _location(self, skill_name: str) -> str:
+        """The skill's folder as the agent's commands see it."""
+        if not self._elsewhere:
+            return str(self.skills[skill_name].path)
+        if skill_name in self.copies:
+            return self.copies[skill_name]
+        why = self.copy_errors.get(skill_name, "it wasn't copied")
+        return (
+            f"(not available where your commands run: {why}. Files and scripts the "
+            "instructions below name can't be used.)"
+        )
 
     @staticmethod
-    def _render(skill: SkillFull) -> str:
+    def _render(skill: SkillFull, location: str | None = None) -> str:
         """Skill instructions plus its directory, so bundled scripts and files can be found."""
-        return f"Skill directory: {skill.meta.path}\n\n{skill.instructions}"
+        return f"Skill directory: {location or skill.meta.path}\n\n{skill.instructions}"
+
+    async def _copy(self, skill_name: str, folder: Path) -> None:
+        """Copy a skill's folder to where the agent's commands run.
+
+        Copied whole or not at all: a skill over the size limits, or one that can't be
+        unpacked there, is reported, not half-copied. Symbolic links aren't followed.
+        """
+        self.copy_errors.pop(skill_name, None)
+        files = []
+        total = 0
+        for path in sorted(folder.rglob("*")):
+            parts = path.relative_to(folder).parts
+            if any(p in _SKIP for p in parts) or path.is_symlink() or not path.is_file():
+                continue
+            files.append(path)
+            total += path.stat().st_size
+        if len(files) > MAX_COPY_FILES or total > MAX_COPY_BYTES:
+            self.copy_errors[skill_name] = (
+                f"it has {len(files)} files, {total / 1_000_000:.1f} MB (the copy limit is "
+                f"{MAX_COPY_FILES} files, {MAX_COPY_BYTES / 1_000_000:.0f} MB)"
+            )
+            return
+        if self.run is None:
+            self._copy_staged(skill_name, folder, files)
+            return
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+            for path in files:
+                archive.add(str(path), arcname=str(path.relative_to(folder)), recursive=False)
+        data = base64.b64encode(buffer.getvalue()).decode()
+        q = shlex.quote
+        target = f"{self.store}/{folder.name}"
+        packed = f"{self.store}/{folder.name}.tgz.b64"
+        try:
+            # A failed write shows up in the last step: the archive won't unpack
+            await self.run(f"mkdir -p {q(self.store)} && : > {q(packed)}")
+            for i in range(0, len(data), _CHUNK):
+                await self.run(f"printf %s {q(data[i : i + _CHUNK])} >> {q(packed)}")
+            _, out = await self.run(
+                f"rm -rf {q(target)} && mkdir -p {q(target)} && base64 -d < {q(packed)} | "
+                f"tar -xzf - -C {q(target)} 2>&1 && rm -f {q(packed)} && echo __COPIED__"
+            )
+        except Exception as e:  # the environment's runner failed
+            out = f"{type(e).__name__}: {e}"
+        if "__COPIED__" not in out:
+            self.copy_errors[skill_name] = f"copying it failed: {out.strip()[-200:]}"
+            return
+        self.copies[skill_name] = target
+        logger.info(f"Copied skill {skill_name} to {target} where commands run")
+
+    def _copy_staged(self, skill_name: str, folder: Path, files: list[Path]) -> None:
+        """Copy into a folder on this machine that the sandbox container sees."""
+        import shutil
+
+        try:
+            host, inner = self.stage()
+            target = Path(host) / folder.name
+            shutil.rmtree(target, ignore_errors=True)
+            for path in files:
+                dest = target / path.relative_to(folder)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, dest)
+        except Exception as e:
+            self.copy_errors[skill_name] = f"copying it failed: {type(e).__name__}: {e}"
+            return
+        self.copies[skill_name] = f"{inner.rstrip('/')}/{folder.name}"
+
+    async def remove_copies(self) -> None:
+        """Remove the copied skill folders (at the end of a run)."""
+        if self.run is not None and self.copies:
+            await self.run(f"rm -rf {shlex.quote(self.store)}")
+        self.copies.clear()
 
     def deactivate(self, skill_name: str) -> None:
         """Remove skill instructions from active context."""

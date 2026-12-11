@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import shlex
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -90,6 +91,8 @@ class BashTool:
         timeout: int = 30,
         max_output_size: int = 1024 * 1024,  # 1MB
         os_sandbox: Any | None = None,
+        runner: Any | None = None,
+        workdir: str | None = None,
     ):
         """Initialize bash tool.
 
@@ -99,12 +102,18 @@ class BashTool:
             timeout: Command timeout in seconds (default: 30)
             max_output_size: Maximum output size in bytes (default: 1MB)
             os_sandbox: SandboxSettings: run commands inside an OS sandbox
+            runner: Run commands somewhere else (a container, a VM): an async function
+                taking a shell command and returning (exit code, output). The OS
+                sandbox doesn't apply then.
+            workdir: With a runner, the folder commands start in there.
         """
         self.sandbox = sandbox
         self.working_dir = working_dir or Path.cwd()
         self.timeout = timeout
         self.max_output_size = max_output_size
         self.os_sandbox = os_sandbox
+        self.runner = runner
+        self.workdir = workdir
 
         logger.info(
             f"BashTool initialized: "
@@ -171,6 +180,9 @@ class BashTool:
         if not is_safe:
             logger.error(f"Unsafe command blocked: {reason}")
             return f"Error: Unsafe command blocked: {reason}"
+
+        if self.runner is not None:
+            return await self._run_elsewhere(command, working_dir, timeout or self.timeout)
 
         # Determine working directory
         cwd = working_dir or self.working_dir
@@ -308,6 +320,31 @@ class BashTool:
             if prepared is not None:
                 prepared.cleanup()
 
+    async def _run_elsewhere(self, command: str, working_dir: Any, timeout: int) -> str:
+        """Run through the runner, where the agent's commands run, with a time limit there."""
+        q = shlex.quote
+        folder = str(working_dir) if working_dir else self.workdir
+        script = (f"cd {q(folder)} && " if folder else "") + command
+        # `timeout` ends the command where it runs; without it, only the wait ends here
+        wrapped = (
+            f"if command -v timeout >/dev/null 2>&1; then timeout {int(timeout)} sh -c "
+            f"{q(script)}; else sh -c {q(script)}; fi"
+        )
+        try:
+            code, output = await asyncio.wait_for(self.runner(wrapped), timeout + 15)
+        except TimeoutError:
+            return (
+                f"Error: Command timed out after {timeout} seconds (it may still be running "
+                "where commands run)"
+            )
+        except Exception as e:
+            return f"Error: Command execution failed: {type(e).__name__}: {e}"
+        if code == 124:
+            return f"{output.rstrip()}\n\nError: Command timed out after {timeout} seconds".strip()
+        if len(output) > self.max_output_size:
+            output = output[: self.max_output_size] + "\n...(truncated)"
+        return str(BashResult(stdout=output, stderr="", return_code=code, command=command))
+
     async def _run_in_session(
         self,
         session: Any,
@@ -395,6 +432,8 @@ def create_bash_tool(agent: Any) -> BashTool:
         sandbox=sandbox,
         working_dir=working_dir,
         os_sandbox=getattr(agent, "os_sandbox", None),
+        runner=getattr(agent, "runner", None),
+        workdir=getattr(agent, "workdir", None),
     )
 
     logger.info("Created bash tool for agent")

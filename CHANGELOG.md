@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`Agent(runner=..., workdir=...)`**: run the agent's commands somewhere else (a container, a VM, a remote host) by giving one async function that takes a shell command and returns `(exit code, output)`. The bash tool runs through it (in `workdir`, with `timeout` applied where the command runs when that program exists there), and so do the tools built from `True` (`edit_tool`, `jobs`, `terminals`, `view_image`, `python_session`), `snapshots=True` (the safe-zone folders, or `workdir`, as named there, with the store in `/var/tmp/teotl-snapshots/`) and skills. The OS sandbox doesn't apply: `sandbox` must be `"off"` or `"auto"`. Tools you build yourself with `run=` keep their own.
+
+### Fixed
+- **Skills work where commands run.** A skill's instructions named its folder on this machine, so when commands ran somewhere else the model went looking for files that weren't there (the Terminal-Bench adapter turned skills off for this reason). Now, when a skill is loaded, its folder is copied to where commands run and its instructions name the copy: through a runner, to `/tmp/teotl-skills-<id>/<skill>`; with `sandbox="docker"`, read-only at `/teotl-skills/<skill>` (a fresh container per command), or into a sandbox session's `/teotl-io/skills/<skill>` (no new mount, so existing session containers keep working). Copies are whole or not at all: a skill over 500 files or 5 MB, or one that can't be unpacked there, is reported in its instructions. Symbolic links, `__pycache__`, `.git`, `.venv` and `node_modules` aren't copied. On this machine nothing changes.
+- **MCP tools say where they act.** Local MCP servers run on this machine; when commands run somewhere else (a runner, or `sandbox="docker"`), their tool descriptions and `mcp_discover` output say they see the host's files, not those the agent's commands see (with the Docker sandbox: that only the safe-zone folders are shared), and each call's audit entry has `runs_on: host`. URL servers are unchanged.
+
 ## [0.5.0] - 2026-12-09
 
 ### Added

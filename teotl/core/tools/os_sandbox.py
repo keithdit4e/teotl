@@ -110,6 +110,9 @@ class SandboxSpec:
     network: bool = False
     deny_read: list[Path] = field(default_factory=default_secret_paths)
     image: str = DEFAULT_IMAGE
+    # Folders on this machine shown read-only in a one-shot Docker sandbox:
+    # (folder, path inside the container)
+    read_only: list[tuple[Path, str]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.writable = [Path(p).resolve() for p in self.writable]
@@ -294,6 +297,8 @@ class DockerSandbox(Backend):
             args += ["--user", f"{os.getuid()}:{os.getgid()}"]
         for path in spec.writable:
             args += ["-v", f"{path}:{path}"]
+        for host, inner in spec.read_only:
+            args += ["-v", f"{host}:{inner}:ro"]
         return [*args, "-w", str(cwd), spec.image]
 
     def prepare(self, command: str, spec: SandboxSpec, env: dict[str, str]) -> Prepared:
@@ -357,6 +362,8 @@ class SandboxSettings:
         self.session_scope = validate_session(session, self.mode)
         self.idle_minutes = idle_minutes
         self.docker_root = docker_root
+        # Read-only folders for one-shot Docker sandboxes (the agent's skills)
+        self.read_only: list[tuple[Path, str]] = []
         self._session: Any = None
         self._backend: Backend | None = None
         self._resolved = False
@@ -391,7 +398,13 @@ class SandboxSettings:
         )
 
     def spec(self, cwd: Path) -> SandboxSpec:
-        return SandboxSpec(writable=self.zones, cwd=cwd, network=self.network, image=self.image)
+        return SandboxSpec(
+            writable=self.zones,
+            cwd=cwd,
+            network=self.network,
+            image=self.image,
+            read_only=list(self.read_only),
+        )
 
     def session(self, backend: Backend, cwd: Path, env: dict[str, str]) -> Any:
         """The long-lived shell session (created on first use), or None without one."""

@@ -178,6 +178,8 @@ A **finish report** (`finish_report=True`, with snapshots) hands the model facts
 
 **A Python session** (`python_session=True`) adds a `python` tool whose code runs in one Python process that stays open for the run, like a notebook: variables, imports, functions and loaded data persist between calls, and the value of the last line is shown. It uses the environment's own Python, so the task's libraries are there. The code is judged exactly as `python3 -c '<code>'` would be with bash (high risk, so it asks first unless your rules allow it). Each call has a time limit (default 120 s, at most 600); a call past it is interrupted and the variables are kept, and if the code won't stop, the session is ended and the result says so. Output is capped, and the session, with everything it started, is closed when the run ends. `python_reset` starts over.
 
+**Commands somewhere else.** `Agent(runner=..., workdir=...)` runs the agent's commands in a container, a VM or on another host instead of this machine. `runner` is an async function that takes a shell command and returns `(exit code, output)`, and `workdir` is the folder commands start in there. bash, the tools above, snapshots and skills then all work there (the OS sandbox doesn't apply; the guardrails still judge every command). A tool you build yourself with `run=` keeps it.
+
 Per-agent `rules` can allow specific commands or tools (for example `git push origin main`). See [Unattended runs](docs/GUARDRAILS.md#unattended-runs).
 
 See [docs/GUARDRAILS.md](docs/GUARDRAILS.md).
@@ -232,6 +234,8 @@ agent = Agent(provider=provider, skills=["invoice-report", "filesystem"])
 
 Only each skill's one-line description is in the prompt until it's needed. The skill's full instructions (with its directory path) are loaded when your message names it or matches a trigger, or when the model calls the built-in `load_skill` tool.
 
+When the agent's commands run somewhere else, a loaded skill's folder is copied there first, so its scripts and files can be used: through a `runner` (to `/tmp/teotl-skills-...`), or with `sandbox="docker"` (read-only at `/teotl-skills`, or into a sandbox session's `/teotl-io/skills`). A skill over 500 files or 5 MB isn't copied, and its instructions say so.
+
 Teotl looks for skills in:
 
 1. the skills bundled with the package (`filesystem`, `git`, `github`, `web`, `claude_code`, `spec_kit`)
@@ -267,6 +271,8 @@ agent = Agent(
   - Review with `teotl mcp tools`, then `teotl mcp approve github.create_issue` or `teotl mcp block ...`.
   - Or set rules in code: handlers on the `mcp_tools_changed` event get the changes and can call `changes.approve(tool)` or `changes.block(tool)`.
   - `mcp_review="all"` holds every tool until approved; `"off"` turns this off.
+
+Local MCP servers (a `command`) run on this machine. When the agent's commands run somewhere else (a `runner`, or `sandbox="docker"`), their tools say so, so the model doesn't expect them to see the files its commands see, and each call's audit entry records `runs_on: host`.
 
 Call `await agent.close()`, or use `async with Agent(...) as agent:`, to stop the servers.
 

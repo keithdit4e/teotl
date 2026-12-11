@@ -208,6 +208,9 @@ class MCPBridge:
         # The command people run to approve a held tool, named in messages
         self.approve_command = "teotl mcp approve"
         self.servers: dict[str, MCPServerConfig] = {s.name: s for s in parse_servers(servers)}
+        # Set when the agent's commands run somewhere else (a runner, a Docker
+        # sandbox): a sentence saying where local servers act, shown with their tools
+        self.host_note: str | None = None
         self.mode = mode
         self.max_output_chars = max_output_chars
         self.connect_timeout = connect_timeout
@@ -512,6 +515,21 @@ class MCPBridge:
     def tool_for_full_name(self, name: str) -> MCPTool | None:
         return next((t for t in self.all_tools() if _full_name(t.server, t.name) == name), None)
 
+    def local_servers(self) -> list[str]:
+        """Servers started on this machine (a command), as opposed to a URL."""
+        return [name for name, config in self.servers.items() if config.command]
+
+    def _where(self, server: str) -> str:
+        """A server's note on where it acts, when commands run somewhere else."""
+        if self.host_note and server in self.local_servers():
+            return f" {self.host_note}"
+        return ""
+
+    def _full_description(self, tool: MCPTool) -> str:
+        where = self._where(tool.server)
+        head = f"[{tool.server}{', on the host' if where else ''}] "
+        return (head + tool.description)[: 1024 - len(where)] + where
+
     def get_tools(self) -> list[ToolDefinition]:
         """Tool definitions to register with the agent (after connect())."""
         if not self.servers:
@@ -520,7 +538,7 @@ class MCPBridge:
             return [
                 ToolDefinition(
                     name=_full_name(t.server, t.name),
-                    description=f"[{t.server}] {t.description}"[:1024],
+                    description=self._full_description(t),
                     parameters=t.schema or {"type": "object", "properties": {}},
                 )
                 for t in self.all_tools()
@@ -533,6 +551,11 @@ class MCPBridge:
                 description=(
                     f"List the tools on an MCP server (servers: {names}). "
                     "Pass `tool` to see that tool's full argument schema before calling it."
+                    + (
+                        f" Local servers ({', '.join(self.local_servers())}): {self.host_note}"
+                        if self.host_note and self.local_servers()
+                        else ""
+                    )
                 ),
                 parameters={
                     "type": "object",
@@ -602,8 +625,10 @@ class MCPBridge:
                 continue
             summary = t.description.split("\n", 1)[0][:160]
             lines.append(f"- {t.name}{' (read-only)' if t.read_only else ''}: {summary}")
-        return f"Tools on {server} (call mcp_discover with `tool` for arguments):\n" + "\n".join(
-            lines
+        note = f"\nNote:{self._where(server)}" if self._where(server) else ""
+        return (
+            f"Tools on {server} (call mcp_discover with `tool` for arguments):{note}\n"
+            + "\n".join(lines)
         )
 
     async def execute(
@@ -702,6 +727,16 @@ def _reason_text(tool: MCPTool) -> str:
     if tool.reason == "changed":
         return "changed since it was approved"
     return "new since the server was approved"
+
+
+HOST_NOTE = (
+    "It runs on the host machine, not where your commands run: the files, folders and "
+    "programs it sees are the host's, not those your bash commands see."
+)
+HOST_NOTE_DOCKER = (
+    "It runs on the host machine, outside the Docker sandbox your commands run in: only "
+    "the safe-zone folders are the same for both."
+)
 
 
 def qualified_mcp_target(tool_call_name: str, args: dict[str, Any]) -> str | None:

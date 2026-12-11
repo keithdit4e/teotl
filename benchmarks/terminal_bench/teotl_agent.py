@@ -159,8 +159,8 @@ class TeotlAgent(BaseAgent):
         agent = Agent(
             provider=make_provider(self.model_name),
             instructions=INSTRUCTIONS,
-            # No skills: their instructions name folders on this machine, not the
-            # task container, and the model goes looking for them there
+            # No skills: help aimed at the tasks is against the benchmark's rules.
+            # (With Agent(runner=...), a skill would be copied into the container.)
             skills=[],
             policy=self.policy,
             max_turns=self.max_turns,

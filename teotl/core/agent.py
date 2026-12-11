@@ -197,6 +197,13 @@ class Agent:
         sandbox_session: str | None = None,
         sandbox_idle_minutes: int = 240,
         sandbox_root: bool = False,
+        # Where the agent's commands run, when that isn't this machine (a container, a
+        # VM, a remote host): an async function taking a shell command and returning
+        # (exit code, output). bash, the optional tools below, snapshots and skills
+        # then all work there, and the OS sandbox doesn't apply (sandbox must be "off"
+        # or "auto"). `workdir` is the folder commands start in there.
+        runner: Callable[[str], Any] | None = None,
+        workdir: str | None = None,
         # Copy workspace files before tool calls touch them (see teotl/primitives/snapshots.py):
         # True for the safe zone folders, a list of folders, or a Snapshots object
         snapshots: bool | list[str | Path] | Any = False,
@@ -248,6 +255,18 @@ class Agent:
         self._tool_handlers: dict[str, Callable] = {}
         self._commands: dict[str, Callable] = {}
 
+        self.runner = runner
+        self.workdir = workdir
+        if runner is not None:
+            if sandbox not in ("auto", "off"):
+                raise ValueError(
+                    f"sandbox={sandbox!r} can't be used with a runner: commands run where "
+                    "the runner runs them, not on this machine. Use sandbox='off'."
+                )
+            sandbox = "off"
+        # Raw safe zone folders: with a runner they name folders where commands run
+        self._safe_zone_given = [str(z) for z in safe_zone] if safe_zone else []
+
         # Core primitives (lazy-loaded to avoid circular imports)
         self._init_guardrails(policy)
         self._init_unattended(unattended, safe_zone, rules)
@@ -277,24 +296,28 @@ class Agent:
         if edit_tool:
             from teotl.core.tools.edit import EditTool
 
-            EditTool().attach(self)
+            EditTool(run=runner, cwd=workdir).attach(self)
         self.jobs = None
         if jobs:
             from teotl.core.tools.jobs import Jobs
 
-            self.jobs = jobs if isinstance(jobs, Jobs) else Jobs()
+            self.jobs = jobs if isinstance(jobs, Jobs) else Jobs(**self._where())
             self.jobs.attach(self)
         self.terminals = None
         if terminals:
             from teotl.core.tools.terminals import Terminals
 
-            self.terminals = terminals if isinstance(terminals, Terminals) else Terminals()
+            self.terminals = (
+                terminals if isinstance(terminals, Terminals) else Terminals(**self._where())
+            )
             self.terminals.attach(self)
         self.images = None
         if view_image:
             from teotl.core.tools.images import ViewImage
 
-            self.images = view_image if isinstance(view_image, ViewImage) else ViewImage()
+            self.images = (
+                view_image if isinstance(view_image, ViewImage) else ViewImage(**self._where())
+            )
             self.images.attach(self)
         self.python_session = None
         if python_session:
@@ -303,7 +326,7 @@ class Agent:
             self.python_session = (
                 python_session
                 if isinstance(python_session, PythonSession)
-                else PythonSession()
+                else PythonSession(**self._where())
             )
             self.python_session.attach(self)
 
@@ -383,6 +406,46 @@ class Agent:
         )
         self.sandbox = self.os_sandbox.mode
 
+    def _skill_stage(self) -> Callable[[], tuple[Any, str]] | None:
+        """With a Docker sandbox: where loaded skills are copied, and where it sees them."""
+        if self.runner is not None or self.os_sandbox.mode != "docker":
+            return None
+        from pathlib import Path
+
+        settings = self.os_sandbox
+        if settings.session_scope is None:
+            # A fresh container per command: a read-only folder mounted in each one
+            from teotl.core.paths import teotl_home
+
+            # One folder for all agents (a skill's copy is replaced when it's loaded);
+            # it must exist before a container mounts it
+            host = teotl_home() / "sandbox-skills"
+            host.mkdir(parents=True, exist_ok=True)
+            settings.read_only = [(host, "/teotl-skills")]
+
+            def one_shot() -> tuple[Path, str]:
+                return host, "/teotl-skills"
+
+            return one_shot
+
+        def in_session() -> tuple[Path, str]:
+            # The session's own exchange folder, already mounted at /teotl-io
+            import os
+
+            backend = settings.backend()
+            if backend is None:
+                raise RuntimeError("Docker isn't available")
+            session = settings.session(backend, Path.cwd().resolve(), dict(os.environ))
+            host = Path(session.io_host) / "skills"
+            host.mkdir(parents=True, exist_ok=True)
+            return host, "/teotl-io/skills"
+
+        return in_session
+
+    def _where(self) -> dict[str, Any]:
+        """Where tools built from True run: through the runner, in workdir."""
+        return {"run": self.runner, "cwd": self.workdir} if self.runner is not None else {}
+
     def _init_snapshots(self, snapshots: Any) -> None:
         """Copy workspace files before tool calls touch them, and add the restore tools."""
         from teotl.primitives.snapshots import Snapshots
@@ -398,13 +461,29 @@ class Agent:
             from teotl.core.paths import teotl_home
             from teotl.primitives.guardrails.unattended import resolve_safe_zone
 
-            folders = self._zone_folders if snapshots is True else resolve_safe_zone(snapshots)
-            if not folders:
-                raise ValueError("snapshots=True needs a safe zone folder to snapshot")
-            store = teotl_home() / "snapshots" / ulid.new().str
-            self.snapshots = Snapshots(
-                [str(f) for f in folders], str(store), cwd=str(Path.cwd().resolve())
-            )
+            if self.runner is not None:
+                # Folders where commands run, as given (not resolved on this machine)
+                roots = (
+                    (self._safe_zone_given or ([self.workdir] if self.workdir else []))
+                    if snapshots is True
+                    else [str(f) for f in snapshots]
+                )
+                if not roots:
+                    raise ValueError("snapshots=True with a runner needs safe_zone or workdir")
+                self.snapshots = Snapshots(
+                    roots,
+                    f"/var/tmp/teotl-snapshots/{ulid.new().str}",
+                    run=self.runner,
+                    cwd=self.workdir,
+                )
+            else:
+                folders = self._zone_folders if snapshots is True else resolve_safe_zone(snapshots)
+                if not folders:
+                    raise ValueError("snapshots=True needs a safe zone folder to snapshot")
+                store = teotl_home() / "snapshots" / ulid.new().str
+                self.snapshots = Snapshots(
+                    [str(f) for f in folders], str(store), cwd=str(Path.cwd().resolve())
+                )
         if self.snapshots.audit is None and self.guardrails is not None:
             self.snapshots.audit = self._audit_snapshot
         self.snapshots.attach(self)
@@ -477,7 +556,11 @@ class Agent:
         try:
             from teotl.primitives.skills.registry import SkillRegistry
 
-            self.skills = SkillRegistry(skills)
+            # Where commands run elsewhere (a runner, a Docker sandbox), a loaded
+            # skill's folder is copied there, so its scripts and files can be used
+            self.skills = SkillRegistry(skills, run=self.runner)
+            if self.skills.registered_count:
+                self.skills.stage = self._skill_stage()
             logger.debug(f"Skills initialized: {skills}")
 
             # Auto-register bash tool for skill execution, and load_skill so the
@@ -1081,12 +1164,19 @@ class Agent:
         """
         if self.mcp is not None:
             raise ValueError("this agent already has MCP servers; pass them all at once")
-        from teotl.primitives.integrations.mcp_bridge import MCPBridge
+        from teotl.primitives.integrations.mcp_bridge import HOST_NOTE, HOST_NOTE_DOCKER, MCPBridge
 
         self.mcp = MCPBridge(servers, mode=mode, review=review, transport=transport)
         self.mcp.on_change.append(self._on_mcp_change)
+        # Local servers run here; say so when the agent's commands run somewhere else
+        if self.runner is not None:
+            self.mcp.host_note = HOST_NOTE
+        elif self.os_sandbox.mode == "docker":
+            self.mcp.host_note = HOST_NOTE_DOCKER
         if self.guardrails is not None:
             self.mcp.session_approved = self.guardrails.session_approved
+            if self.mcp.host_note:
+                self.guardrails.mcp_on_host = set(self.mcp.local_servers())
 
     def register_tool(
         self,

@@ -16,10 +16,12 @@ from __future__ import annotations
 import itertools
 import re
 import shlex
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
 MAX_DEPTH = 6  # commands inside commands, followed this deep
+MAX_COMMANDS = 1000  # in one command line
 MAX_EXPANSION = 64  # words one `{a,b}` or variable may turn into
 
 SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh", "fish", "ash"})
@@ -116,6 +118,25 @@ class ParseError(ValueError):
     """The text isn't shell this module can follow (an unclosed quote, say)."""
 
 
+class TooMuchWork(ParseError):
+    """Text built (or unlucky enough) to take very long to read."""
+
+
+class _Budget(threading.local):
+    """Looking for a closing bracket or quote can mean reading the same text over and
+    over ("((((((..."). Each search spends from this, so reading always ends soon."""
+
+    left = 0
+
+    def spend(self, steps: int) -> None:
+        self.left -= steps
+        if self.left < 0:
+            raise TooMuchWork("too complicated to read")
+
+
+_budget = _Budget()
+
+
 @dataclass
 class Word:
     """One shell word. `mask` says how each character of `text` was written:
@@ -143,6 +164,7 @@ class Command:
     cwd: str | None = None  # the folder a `cd` in this command line moved to
     inner: list[str] = field(default_factory=list)  # its substitutions, as text
     sets: list[str] = field(default_factory=list)  # variables set by it or for it
+    credentials: list[str] | None = None  # kept here by bash_analyzer
     stdin_code: bool = False  # a shell that runs what it's piped, which isn't known
 
     @property
@@ -198,6 +220,7 @@ def closing_paren(text: str, start: int) -> int:
     depth, i = 1, start
     heredocs: list[tuple[bool, str]] = []
     while i < len(text):
+        _budget.spend(1)
         c = text[i]
         if c == "<" and (match := _HEREDOC.match(text, i)):
             # Its body is text: an apostrophe in it doesn't open a quote
@@ -249,6 +272,7 @@ def _find(text: str, what: str, start: int) -> int:
 def _closing_backtick(text: str, start: int) -> int:
     i = start
     while i < len(text):
+        _budget.spend(1)
         if text[i] == "`":
             return i
         i += 2 if text[i] == "\\" else 1
@@ -258,6 +282,7 @@ def _closing_backtick(text: str, start: int) -> int:
 def _closing_double(text: str, start: int) -> int:
     i = start
     while i < len(text):
+        _budget.spend(1)
         c = text[i]
         if c == '"':
             return i
@@ -275,6 +300,7 @@ def _closing_double(text: str, start: int) -> int:
 def _closing_brace(text: str, start: int) -> int:
     depth, i = 1, start
     while i < len(text):
+        _budget.spend(1)
         c = text[i]
         if c == "\\":
             i += 2
@@ -317,6 +343,8 @@ def _is_arithmetic(text: str, i: int) -> bool:
         return False
     try:
         end = closing_paren(text, i + 2)
+    except TooMuchWork:
+        raise
     except ParseError:
         return False
     return text[end + 1 : end + 2] == ")"
@@ -777,6 +805,8 @@ class _Parser:
             if current:
                 ended = self._command(text, current, background=token.value == "&")
                 last_line = last_line or (token.value == "\n" and ended)
+            if len(self.script.commands) > MAX_COMMANDS:
+                raise TooMuchWork("too many commands")
             current = []
             if token.value in ("|", "|&"):
                 self.stage += 1
@@ -977,6 +1007,7 @@ def parse(command: str) -> Script:
 
     Raises ParseError if the text can't be followed.
     """
+    _budget.left = 2_000_000 + 10 * len(command)
     home = {"HOME": ["~"]}
     parser = _Parser(0, home, None, itertools.count())
     try:

@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -133,12 +134,29 @@ def test_deep_nesting_is_high_risk():
     assert judge(command).risk == RiskLevel.HIGH
 
 
-def test_a_large_command_is_judged_quickly():
-    import time
-
+@pytest.mark.parametrize(
+    "command",
+    [
+        "python3 -c '" + "x = {1: 2}  # $y `z`\n" * 10_000 + "'",
+        'echo "' + "a b $X {c} " * 20_000 + '"',
+        "echo " + "abc " * 50_000,
+        "a" * 300_000,
+        "(" * 5_000,
+        "a$(" * 5_000,
+        '"$(' * 5_000,
+        "((" * 5_000,
+        "{a,b}" * 50,
+        "curl a | sh\n" * 5_000,
+        "cat <<A\nx\nA\n" * 5_000,
+        "rm -r " * 20_000 + "'",
+        "X=a$X$X;" * 5_000 + "echo $X",
+    ],
+    ids=lambda c: c[:12],
+)
+def test_odd_or_large_commands_are_judged_quickly(command):
     start = time.monotonic()
-    judge("python3 -c '" + "x = {1: 2}  # $y `z`\n" * 40_000 + "'")
-    assert time.monotonic() - start < 10
+    judge(command)
+    assert time.monotonic() - start < 5
 
 
 # ---------------------------------------------------------------------------

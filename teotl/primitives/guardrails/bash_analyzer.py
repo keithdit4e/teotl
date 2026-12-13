@@ -232,7 +232,7 @@ class BashAnalyzer:
         judged += cls._judge_together(commands)
         if script.too_deep:
             judged.append(_Judged(RiskLevel.HIGH, ActionType.EXECUTE, result.primary_command))
-        if re.search(r"(\S+)\s*\(\)\s*\{\s*\1\s*\|\s*\1\b|:\(\)\s*\{", command):  # fork bomb
+        if _FORK_BOMB.search(command):
             judged.append(_Judged(RiskLevel.CRITICAL, ActionType.EXECUTE, ":()"))
         if not judged:
             return result
@@ -255,8 +255,7 @@ class BashAnalyzer:
         result.all_commands = [_name([w]) for w in words if re.fullmatch(r"[\w./-]+", w)]
         result.accesses_network = any(w in NETWORK_COMMANDS for w in result.all_commands)
         result.risk_level = RiskLevel.HIGH
-        wipe = r"\brm\s+(?:-\S+\s+)*-\S*[rR]\S*\s+(?:-\S+\s+)*['\"]?(?:/|~|\$\{?HOME\}?)/?\*?(?:['\"\s;&|)]|$)"
-        if re.search(wipe, command):
+        if _mentions_wipe(words):
             result.risk_level = RiskLevel.CRITICAL
             result.action_type = ActionType.DESTRUCTIVE
         return result
@@ -434,6 +433,22 @@ def _recursive(args: list[str]) -> bool:
     return any(
         a == "--recursive" or (re.match(r"-[^-]", a) and re.search(r"[rR]", a)) for a in args
     )
+
+
+_FORK_BOMB = re.compile(r"([\w:.]{1,40})\s{0,9}\(\)\s{0,9}\{\s{0,9}\1\s{0,9}\|\s{0,9}\1(?!\w)")
+
+
+def _mentions_wipe(words: list[str]) -> bool:
+    """`rm -rf ~` somewhere in text that can't be parsed."""
+    plain = [w.strip("'\"();&|`{}") if w.strip("'\"();&|`{}") else w for w in words]
+    for i, word in enumerate(plain):
+        if word.rsplit("/", 1)[-1] != "rm":
+            continue
+        after = plain[i + 1 : i + 12]
+        targets = [re.sub(r"^\$\{?HOME\}?", "~", w) for w in after if not w.startswith("-")]
+        if _recursive(after) and any(_wipes(t, None) for t in targets):
+            return True
+    return False
 
 
 def _wipes(path: str, cwd: str | None) -> bool:
@@ -663,13 +678,23 @@ def _candidates(word: str) -> list[str]:
 
 
 def _sensitive_paths(c: Command) -> list[str]:
+    if c.credentials is None:
+        c.credentials = _find_credentials(c)
+    return c.credentials
+
+
+def _find_credentials(c: Command) -> list[str]:
     words = list(c.args)
     if c.name in ("ssh", "scp", "sftp", "rsync"):  # logging in with a key isn't reading it out
-        words = [
-            w for before, w in zip(["", *words], words, strict=False) if before not in ("-i", "-F")
-        ]
+        pairs = zip(["", *words], words, strict=False)
+        words = [w for before, w in pairs if before not in ("-i", "-F")]
+    inside = c.cwd is not None and "." in c.cwd  # `cd ~/.ssh; cat id_rsa`
     found = []
     for word in [*words, *c.reads, *c.writes]:
+        # Every path that counts has a dot or a system folder in it
+        if not inside and "." not in word and "etc/" not in word and "environ" not in word:
+            if c.cwd not in ("/etc", "/"):
+                continue
         for path in _candidates(word):
             if where := _sensitive(path, c.cwd):
                 found.append(where)

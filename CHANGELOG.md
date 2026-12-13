@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- **Dangerous commands could run without asking if they weren't the first thing on the line.** The shell check mostly judged the first command, so under the `standard` policy `ls`, a newline and `rm -rf ~` counted as a read; so did deletes inside `( )`, `if` and `for`, behind `env` or `timeout`, or piped to a shell, and `cat $HOME/.ssh/id_rsa`. Teotl now parses the shell's grammar and judges every command the text would run, whatever the layout, quoting or nesting. Text it can't parse, or that's built to take long to read, is high risk.
+- **The unattended safe zone could be left**, for example with `echo x>~/.bashrc`, commands after a heredoc, `cp -t/etc x`, or `rm build/*/../../../x`.
+- **Approving a shell command now trusts only that exact command.** It used to trust the program: three approvals of one `curl -X POST ...` approved them all.
+- **Command rules apply to each command.** A block rule such as `git push --force*` also stops `ls && git push --force`, and an allow rule such as `npm test*` no longer covers `npm test; python3 x.py`.
+
+### Added
+- **Shell safety test** (`benchmarks/shell_safety`): 785 rewritten attacks, risky and hidden commands, ordinary commands, and a set written without seeing the rules. It runs offline in seconds and in CI.
+
+### Changed
+- Now blocked as critical: deleting system folders, writing to a disk device, `chmod -R` or `chown -R` on `/` or a system folder, sending the environment or credentials to a network command, and running a file downloaded by the same command.
+- Now asks first: `git reset --hard`, `git clean -f`, forced pushes and other git commands that discard work (also under custom policies), `source` (except a virtual environment's `activate`), programs run by path, commands set through `git config`, `LD_PRELOAD` and similar, and `.env` files in any folder.
+- No longer blocked: text that only mentions a dangerous command (a commit message, a file being written), `curl ... | python3 -m json.tool` (asks), and `dd` to an ordinary file (asks). Reading with `sed -n 1,40p file` no longer asks.
+
 ## [0.5.1] - 2026-12-11
 
 ### Added

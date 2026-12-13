@@ -153,11 +153,11 @@ Every tool call is classified and checked against a policy **before** it execute
 - `minimal`: for trusted sandboxes
 
 Built-in protections include:
-- **Bash command analysis.** Under `standard` and `strict`, critical commands are always blocked: deleting `/` or your home folder (`rm -rf ~`), piping a downloaded script into a shell (`curl … | sh`), uploading secrets (`curl -F f=@~/.ssh/…`), and fork bombs. Running code the guardrails can't see into (`python -c`, scripts, `make`, `npm run`) and deletes hidden in `find -delete` or `xargs rm` ask first.
+- **Bash command analysis.** Teotl reads the shell's grammar and judges every command a line would run: chained, on later lines, inside `$( )`, loops and functions, behind `env` or `timeout`, or handed to another shell. Under `standard` and `strict`, critical commands are always blocked: deleting `/`, your home folder or a system folder (`rm -rf ~`), running a downloaded script (`curl … | sh`), uploading secrets (`curl -F f=@~/.ssh/…`), writing to a disk device, and fork bombs. The [shell safety test](benchmarks/shell_safety/) shows what's caught, what isn't, and how often ordinary commands are interrupted. Running code the guardrails can't see into (`python -c`, scripts, `make`, `npm run`) and deletes hidden in `find -delete` or `xargs rm` ask first.
 - **Sensitive paths:** reading `~/.ssh`, `~/.aws` and Teotl's own credentials is blocked.
 - **Prompt-injection checks** on instructions and incoming messages.
 - **Per-agent rate and cost limits,** and a heartbeat that stops runaway loops.
-- **A trust score** that grows with repeated safe behavior.
+- **Fewer repeated questions:** a command you've approved three times in a session runs without asking again (that exact command).
 
 **When no one is watching** (headless runs, the planner-worker harness, the daemon), "ask first" actions are handled by the agent's `unattended` setting:
 - **`safe_zone` (the default):** file changes inside the agent's project folder are allowed, and anything else that would need confirmation is refused.

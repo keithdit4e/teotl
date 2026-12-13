@@ -283,10 +283,17 @@ bash:
     - "grep"
 ```
 
-Bash rules apply to commands classified as *execute* actions. Commands the bash analyzer
-classifies as reads (`ls`, `cat`, `grep`, ...), writes (`cp`, `mv`, redirects, ...),
-network access (`curl`, `wget`, `ssh`, ...), or destructive (`rm`, `dd`, ...) are evaluated
-by the filesystem / network rules and the risk-level defaults instead.
+Bash rules are matched against every command the text would run, not only the first: after
+`;`, `&&`, `|`, `&` or a newline, inside `( )`, `$( )`, loops and functions, and in the text
+given to `bash -c`, `eval` or a heredoc read by a shell. Wrappers are looked through, so
+`git push` also matches `env A=1 git push` and `git -C repo push`.
+
+- `block` and `confirm` apply if any command matches.
+- `allow` applies only if every command matches, including any `sudo` in front.
+- Text that can't be parsed (an unclosed quote) is high risk, and no allow rule covers it.
+
+Filesystem, network and risk-level rules apply to the riskiest command. Critical commands
+are decided by their risk alone; no allow rule lets them through.
 
 #### `network`
 
@@ -664,7 +671,9 @@ Trust only upgrades `CONFIRM` to `ALLOW`; it never overrides a `BLOCK`.
 
 Approvals are counted per pattern:
 
-- Bash: per primary command — `bash:git push`
+- Shell commands: exactly the same command — `command:git push origin main`. Approving it
+  says nothing about `git push --force` or the same program with other arguments. To allow a
+  family of commands, write a rule (`rules={"commands": {"allow": [...]}}`).
 - Reads/writes: per parent directory — `write:/home/me/project`
 - Network: per host — `network:api.github.com`
 
@@ -937,7 +946,7 @@ trust:
   auto_approve_after: 3  # Should be > 0
 ```
 
-**Check if actions are similar enough:** approvals are counted per pattern (bash primary
+**Check if actions are similar enough:** approvals are counted per pattern (the same shell
 command, parent directory, or network host) — see [Trust Building](#trust-building).
 
 ### Policy file not loading

@@ -67,10 +67,13 @@ class TrustTracker:
         Convert an action to a trust pattern.
 
         Patterns are generalized to match similar actions:
-        - "bash:git push" (specific command)
+        - "command:git push origin main" (a shell command: exactly that text, since
+          `git push` says nothing about `git push --force`)
         - "write:~/projects" (write to a directory)
         - "network:api.github.com" (network access to a host)
         """
+        if command := action.details.get("command"):
+            return f"command:{command.strip()}"
         if action.type.value == "execute":
             cmd = action.details.get("primary_command", action.target)
             return f"bash:{cmd}"

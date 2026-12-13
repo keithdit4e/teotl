@@ -236,10 +236,7 @@ class GuardrailEngine:
         if tool_call.name in SHELL_TOOLS:
             command = shell_command(tool_call.name, tool_call.args).strip()
             commands = self.rules.get("commands") or {}
-            if any(fnmatch(command, p) for p in commands.get("block", [])):
-                return Decision.BLOCK
-            if any(fnmatch(command, p) for p in commands.get("allow", [])):
-                return Decision.ALLOW
+            return _command_rule(command, commands.get("block", []), commands.get("allow", []))
         return None
 
     def _workspace_delete_decision(
@@ -331,6 +328,41 @@ class GuardrailEngine:
             return f"Call {action.target}({args})"
         else:
             return f"Execute: {tool_call.name}({', '.join(f'{k}={v}' for k, v in tool_call.args.items())})"
+
+
+def _command_rule(command: str, block: list[str], allow: list[str]) -> Decision | None:
+    """The agent's command rules for a command line.
+
+    A block pattern applies to the line and to each command in it, so
+    `git push --force*` also stops `ls && git push --force`. An allow pattern has
+    to match the whole line; with a `*`, which could run on into a second command
+    (`npm test*` and `npm test; curl ...`), it also has to match each command that
+    isn't low risk.
+    """
+    from teotl.primitives.guardrails.shell_parser import ParseError, parse
+
+    if any(fnmatch(command, p) for p in block):
+        return Decision.BLOCK
+    try:
+        parts = [c for c in parse(command).commands if c.words]
+    except ParseError:
+        parts = None
+    if parts and any(
+        fnmatch(" ".join(form), p) for c in parts for form in c.forms() for p in block
+    ):
+        return Decision.BLOCK
+    matching = [p for p in allow if fnmatch(command, p)]
+    if not matching:
+        return None
+    if command in matching or len(parts or []) == 1:
+        return Decision.ALLOW
+    if parts and all(
+        any(fnmatch(text, p) for p in allow for text in (c.text, " ".join(c.written)))
+        or classify_bash(c.text).risk == RiskLevel.LOW
+        for c in parts
+    ):
+        return Decision.ALLOW
+    return None
 
 
 def _held_text(reason: str) -> str:

@@ -1,13 +1,20 @@
 # Teotl
 
-**An autonomous agent framework for Python: planner-worker execution, built-in guardrails, and any LLM provider.**
+**Run AI agents with a shell and your files, and limit the damage when they get it wrong.**
 
 [![PyPI](https://img.shields.io/pypi/v/teotl)](https://pypi.org/project/teotl/)
 [![Python](https://img.shields.io/pypi/pyversions/teotl)](https://pypi.org/project/teotl/)
 [![CI](https://github.com/keithdit4e/teotl/actions/workflows/ci.yml/badge.svg)](https://github.com/keithdit4e/teotl/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-Teotl splits agent work between a **planner** (a strong model that runs once to write a step-by-step plan) and a **worker** (a cheaper, faster model that executes each step). Every tool call passes through a policy-based guardrail layer before it runs, and a harness keeps plans, progress, costs, and audit logs on disk so long-running missions can pause, resume, and be inspected.
+Teotl is a Python agent framework for work you can't watch every second of. The safety rules are ordinary code, outside the model, so a prompt can't talk its way past them:
+
+- **Before a command runs**, Teotl parses it and judges everything it would do. `rm -rf ~` is blocked whether it's alone, on the second line of a script, or inside `bash -c`. [How well this works, and what it misses](benchmarks/shell_safety/).
+- **While it runs**, an OS sandbox can keep it inside the project folder, off the network and away from your keys.
+- **After it runs**, snapshots let the agent put files back, a finish report shows what really changed, and the audit log records every decision.
+- **When no one is there to ask**, anything that needs approval is refused unless it stays inside the project folder.
+
+It works with Claude, OpenAI, Gemini and local models. To use only the checks, with **Claude Code** or an agent of your own, see [Use the guardrails elsewhere](#use-the-guardrails-elsewhere).
 
 > **Status:** alpha. APIs may change between minor versions.
 
@@ -25,8 +32,8 @@ The demo plays back a scripted model so it's identical every time. The guardrail
 
 ## Features
 
+- **Guardrails**: `minimal` / `standard` / `strict` policies, shell command analysis, prompt-injection checks, rate and cost limits
 - **Planner-worker harness**: plan once with a capable model, execute many steps with a cheap one
-- **Guardrails**: `minimal` / `standard` / `strict` policies, bash command analysis, prompt-injection checks, rate and cost limits, progressive trust
 - **Multi-provider**: Anthropic Claude, OpenAI, Google Gemini, Ollama (local), or LiteLLM
 - **Your own tools and skills**: register Python functions as tools (with per-tool risk levels) and add `SKILL.md` skills with scripts; skills load on demand to keep prompts small
 - **Memory**: optional local vector memory with automatic context compaction
@@ -183,6 +190,39 @@ A **finish report** (`finish_report=True`, with snapshots) hands the model facts
 Per-agent `rules` can allow specific commands or tools (for example `git push origin main`). See [Unattended runs](docs/GUARDRAILS.md#unattended-runs).
 
 See [docs/GUARDRAILS.md](docs/GUARDRAILS.md).
+
+### Use the guardrails elsewhere
+
+The same checks work without a Teotl agent. Nothing is run; you get a verdict.
+
+```python
+from teotl.guard import Guard
+
+verdict = Guard().check_command("ls; rm -rf ~")
+verdict.decision  # "allow", "ask" or "block"
+verdict.reason    # what to tell the model or the person
+```
+
+`teotl guard check "git reset --hard"` does it from a shell (exit code 0 allow, 1 ask, 2 block).
+
+**Claude Code:** add this hook to `.claude/settings.json` (it needs `teotl` on your `PATH`, for example from `pipx install teotl`):
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Monitor|Read|Write|Edit|NotebookEdit",
+        "hooks": [
+          {"type": "command", "command": "teotl guard claude-code", "timeout": 30, "onFailure": "block"}
+        ]
+      }
+    ]
+  }
+}
+```
+
+It blocks critical commands and denied paths such as `~/.ssh`, and asks you about high-risk commands (`--ask medium` asks about more, `--ask never` only blocks). It never approves anything, so your own Claude Code permissions still apply. `"onFailure": "block"` matters: otherwise Claude Code lets a call through when a hook can't start or times out. It needs Claude Code 2.1.295 or later.
 
 ## Your own skills and tools
 

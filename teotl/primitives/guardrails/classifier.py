@@ -73,8 +73,8 @@ def classify_bash(command: str) -> Action:
     """
     Structural analysis of a bash command.
 
-    Uses shlex for tokenization and pattern matching for classification.
-    Not just regex — understands pipes, redirects, and subshells.
+    Every command the text would run is judged (see shell_parser): chained, on
+    later lines, nested, or handed to another shell.
     """
     from teotl.primitives.guardrails.bash_analyzer import BashAnalyzer
 
@@ -91,5 +91,6 @@ def classify_bash(command: str) -> Action:
             "has_subshell": analysis.has_subshell,
             "accesses_network": analysis.accesses_network,
             "accesses_sensitive": analysis.accesses_sensitive,
+            "sensitive_paths": analysis.sensitive_paths,
         },
     )

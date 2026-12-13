@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from fnmatch import fnmatch
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -13,28 +14,33 @@ from teotl.core.types import Action, ActionType, Decision
 logger = logging.getLogger(__name__)
 
 
-def _command_segments(command: str) -> list[list[str]]:
-    """Split a shell command on &&, ||, ;, | into word lists (best effort)."""
-    import re
-    import shlex
+def _command_forms(command: str) -> list[list[list[str]]] | None:
+    """Every command the text would run, each as the word lists rules may match: as
+    written (`sudo git -C x push`) and without its wrappers (`git push`).
+    None if it can't be parsed."""
+    from teotl.primitives.guardrails.shell_parser import ParseError, parse
 
-    segments = []
-    for part in re.split(r"&&|\|\||;|\|", command):
-        part = part.strip()
-        if not part:
-            continue
-        try:
-            words = shlex.split(part)
-        except ValueError:
-            words = part.split()
-        while words and "=" in words[0] and not words[0].startswith("-"):
-            words = words[1:]  # FOO=bar cmd
-        if words and words[0] == "sudo":
-            words = words[1:]
-        if words:
-            words[0] = Path(words[0]).name
-            segments.append(words)
-    return segments
+    try:
+        return [c.forms() for c in parse(command).commands if c.words]
+    except ParseError:
+        return None
+
+
+@lru_cache(maxsize=256)
+def _understood(pattern: str) -> bool:
+    """`pattern` is one command the analyzer itself rates critical ("rm -rf /").
+
+    It's looked for among the commands that would run, not in the text, so a commit
+    message or a file that mentions it isn't blocked."""
+    from teotl.core.types import RiskLevel
+    from teotl.primitives.guardrails.bash_analyzer import BashAnalyzer
+
+    forms = _command_forms(pattern)
+    return (
+        bool(forms)
+        and len(forms) == 1
+        and (BashAnalyzer.analyze(pattern).risk_level == RiskLevel.CRITICAL)
+    )
 
 
 def _contains_command(command: str, pattern: str) -> bool:
@@ -132,6 +138,10 @@ class Policy:
         if action.risk == RiskLevel.CRITICAL:
             return self._default_for_risk(action)
 
+        # A shell command that names a denied path anywhere (`ls; cat ~/.ssh/id_rsa`)
+        if any(self._denied(p) for p in action.details.get("sensitive_paths", [])):
+            return Decision.BLOCK
+
         # Filesystem and bash rules. Bash rules apply to every shell command,
         # whatever its classification ("ls && git push" is classified as a read).
         fs_decision = None
@@ -185,15 +195,22 @@ class Policy:
     # Rule checkers
     # -------------------------------------------------------------------
 
+    def _denied(self, path: str) -> bool:
+        """`path` is on the deny list, or is a folder the list covers (`~/.ssh`)."""
+        target = str(Path(path).expanduser())
+        for pattern in self.filesystem.get("deny", []):
+            pattern = str(Path(pattern).expanduser())
+            if fnmatch(target, pattern) or target == pattern.removesuffix("/**"):
+                return True
+        return False
+
     def _check_filesystem(self, action: Action) -> Decision | None:
         """Check filesystem allow/deny rules."""
         target = str(Path(action.target).expanduser())
 
         # Deny list takes priority
-        for pattern in self.filesystem.get("deny", []):
-            pattern = str(Path(pattern).expanduser())
-            if fnmatch(target, pattern):
-                return Decision.BLOCK
+        if self._denied(action.target):
+            return Decision.BLOCK
 
         # Allow list
         for pattern in self.filesystem.get("allow", []):
@@ -227,18 +244,36 @@ class Policy:
             if "*" in pattern:
                 if fnmatch(command, pattern) or fnmatch(command, pattern + "*"):
                     return Decision.BLOCK
-            elif _contains_command(command, pattern):
+            elif _contains_command(command, pattern) and not _understood(pattern):
                 return Decision.BLOCK
 
-        segments = _command_segments(command)
-        if not segments:
+        commands = _command_forms(command)
+        if commands is None:
+            # Can't be read: look in the text, and no allow rule can vouch for it
+            if any(_contains_command(command, p) for p in self.bash.get("block", [])):
+                return Decision.BLOCK
+            return Decision.CONFIRM if self.bash.get("confirm") else None
+        if not commands:
             return None
+        for pattern in self.bash.get("block", []):
+            if "*" not in pattern and any(
+                _matches_entry(form, pattern) for forms in commands for form in forms
+            ):
+                return Decision.BLOCK
         confirm = self.bash.get("confirm", [])
         specific_confirm = [e for e in confirm if e.strip() != "*"]
-        if any(_matches_entry(seg, e) for seg in segments for e in specific_confirm):
+        if any(
+            _matches_entry(form, e)
+            for forms in commands
+            for form in forms
+            for e in specific_confirm
+        ):
             return Decision.CONFIRM
         allowed = self.bash.get("allow", [])
-        if allowed and all(any(_matches_entry(seg, e) for e in allowed) for seg in segments):
+        # An allowed command isn't allowed through `sudo`: every form has to match
+        if allowed and all(
+            any(_matches_entry(form, e) for e in allowed) for forms in commands for form in forms
+        ):
             return Decision.ALLOW
         if len(specific_confirm) != len(confirm):  # catch-all "*" confirm
             return Decision.CONFIRM

@@ -6,8 +6,8 @@ Teotl is in alpha. Security fixes are made on the latest release only.
 
 | Version | Supported |
 |---------|-----------|
-| 0.2.x   | Yes       |
-| < 0.2   | No        |
+| Latest release | Yes |
+| Older          | No  |
 
 ## Reporting a vulnerability
 

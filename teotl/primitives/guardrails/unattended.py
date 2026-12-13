@@ -23,6 +23,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from teotl.core.types import SHELL_TOOLS, shell_command
+from teotl.primitives.guardrails.bash_analyzer import sed_only_edits
+from teotl.primitives.guardrails.shell_parser import ParseError, parse
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -95,6 +97,8 @@ def _resolve(arg: str, cwd: Path) -> Path | None:
         if "$" in expanded or "`" in expanded:
             return None
         arg = expanded
+    if re.search(r"\{.*(?:,|\.\.).*\}", arg) or re.search(r"[*?\[].*/\.\.(?:/|$)", arg):
+        return None  # `{a,../b}` and `*/../..` aren't one known place
     path = Path(os.path.expanduser(arg))
     if not path.is_absolute():
         path = cwd / path
@@ -107,63 +111,70 @@ def _resolve(arg: str, cwd: Path) -> Path | None:
     return Path(*parts).resolve() if parts else None
 
 
-def _strip_heredoc(command: str) -> str:
-    """Drop heredoc bodies: only the first line names files ("cat > f << 'EOF'")."""
-    match = re.search(r"<<-?\s*(['\"]?)(\w+)\1", command)
-    if not match:
-        return command
-    first_line = command.split("\n", 1)[0]
-    return (
-        first_line[: match.start()] + first_line[match.end() :]
-        if match.start() < len(first_line)
-        else first_line
-    )
+def _file_arguments(name: str, args: list[str]) -> tuple[list[str], str]:
+    """The files a plain file command touches, or why that can't be said."""
+    files: list[str] = []
+    scripts: list[str] = []
+    options = True
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        i += 1
+        if not options or not arg.startswith("-") or arg == "-":
+            files.append(arg)
+        elif arg == "--":
+            options = False
+        elif name == "sed" and arg in ("-e", "--expression"):
+            scripts.append(args[i] if i < len(args) else "")
+            i += 1
+        elif not re.fullmatch(r"-[A-Za-z0-9]+|--[A-Za-z-]+", arg) and not (
+            name == "sed" and re.fullmatch(r"-i[\w.~-]+", arg)
+        ):
+            # `cp -t/etc`, `--target-directory=/etc`, `sed --file=x`
+            return [], f"option {arg!r} can't be checked"
+        elif name == "sed" and not re.fullmatch(r"-[nErsi]+|-i[\w.~-]*|--in-place", arg):
+            return [], f"option {arg!r} can't be checked"
+    if name == "sed":
+        if not scripts:
+            scripts, files = files[:1], files[1:]
+        if not any(re.match(r"-\w*i|--in-place", a) for a in args):
+            return [], "sed without -i doesn't change files"
+        if not all(sed_only_edits(s) for s in scripts):
+            return [], "the sed script can't be checked"
+    return files, ""
 
 
 def _bash_inside_safe_zone(command: str, zones: list[Path], cwd: Path) -> tuple[bool, str]:
-    command = _strip_heredoc(command)
-    if "\n" in command.strip():
+    try:
+        script = parse(command)
+    except ParseError:
+        return (False, "command couldn't be parsed")
+    if script.multi_line:
         return (False, "multi-line command can't be checked")
-    if "$(" in command or "`" in command:
+    if script.too_deep or any(c.inner or c.depth for c in script.commands):
         return (False, "command substitution can't be checked")
+    if script.compound:
+        return (False, "a loop, condition or ( ) group can't be checked")
     cwd_now = cwd
-    segments = [s.strip() for s in re.split(r"&&|\|\||;|\|", command) if s.strip()]
-    for segment in segments:
-        try:
-            tokens = shlex.split(segment)
-        except ValueError:
-            return (False, "command couldn't be parsed")
-        if not tokens:
-            continue
-        name = Path(tokens[0]).name
+    for part in script.commands:
+        name, paths = part.name, [*part.writes, *part.reads]
+        if part.wrappers:
+            return (False, f"`{part.wrappers[0]}` isn't a plain file operation")
         if name == "cd":
-            target = _resolve(tokens[1] if len(tokens) > 1 else "~", cwd_now)
-            if target is None:
+            target = _resolve(part.args[0] if part.args else "~", cwd_now)
+            if target is None or part.stage:
                 return (False, "cd target can't be determined")
             cwd_now = target
-            continue
-        if name not in _FILE_COMMANDS:
+        elif name and (name not in _FILE_COMMANDS or part.words[0] != name):
             return (False, f"`{name}` isn't a plain file operation")
-        paths: list[str] = []
-        args = tokens[1:]
-        i = 0
-        while i < len(args):
-            arg = args[i]
-            if arg in (">", ">>", "2>", "&>", "<"):
-                if i + 1 < len(args):
-                    paths.append(args[i + 1])
-                i += 2
-                continue
-            if re.match(r"^(\d?>>?|&>|<)(.+)$", arg):
-                paths.append(re.sub(r"^(\d?>>?|&>|<)", "", arg))
-            elif not arg.startswith("-") and name not in _NEUTRAL_COMMANDS:
-                if name == "sed" and not paths and not any(a.startswith("-i") for a in args):
-                    return (False, "sed without -i doesn't change files")
-                paths.append(arg)
-            i += 1
-        if name == "sed":
-            paths = paths[1:]  # first non-flag argument is the expression
+        elif name and name not in _NEUTRAL_COMMANDS:
+            files, why = _file_arguments(name, part.args)
+            if why:
+                return (False, why)
+            paths += files
         for raw in paths:
+            if raw in ("/dev/null", "/dev/stdout", "/dev/stderr"):
+                continue
             path = _resolve(raw, cwd_now)
             if path is None:
                 return (False, f"path {raw!r} can't be determined")

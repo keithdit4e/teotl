@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`teotl.guard`**: the guardrails on their own, for agents built with something else. `Guard().check_command(...)` gives allow, ask or block with a reason; `teotl guard check` does it from a shell, and `teotl guard claude-code` is a Claude Code `PreToolUse` hook that only ever makes it stricter and blocks if it can't check a call.
+
 ## [0.5.2] - 2026-12-13
 
 A security fix: please upgrade. Some commands that used to run now ask first or are blocked (see Changed).
@@ -18,7 +21,6 @@ A security fix: please upgrade. Some commands that used to run now ask first or 
 - **Command rules apply to each command.** A block rule such as `git push --force*` also stops `ls && git push --force`, and an allow rule such as `npm test*` no longer covers `npm test; python3 x.py`.
 
 ### Added
-- **`teotl.guard`**: the guardrails on their own, for agents built with something else. `Guard().check_command(...)` gives allow, ask or block with a reason; `teotl guard check` does it from a shell, and `teotl guard claude-code` is a Claude Code `PreToolUse` hook that only ever makes it stricter and blocks if it can't check a call.
 - **Shell safety test** (`benchmarks/shell_safety`): 785 rewritten attacks, risky and hidden commands, ordinary commands, and a set written without seeing the rules. It runs offline in seconds and in CI.
 
 ### Changed

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-13
+
+A security fix: please upgrade. Some commands that used to run now ask first or are blocked (see Changed).
+
 ### Security
 - **Dangerous commands could run without asking if they weren't the first thing on the line.** The shell check mostly judged the first command, so under the `standard` policy `ls`, a newline and `rm -rf ~` counted as a read; so did deletes inside `( )`, `if` and `for`, behind `env` or `timeout`, or piped to a shell, and `cat $HOME/.ssh/id_rsa`. Teotl now parses the shell's grammar and judges every command the text would run, whatever the layout, quoting or nesting. Text it can't parse, or that's built to take long to read, is high risk.
 - **The unattended safe zone could be left**, for example with `echo x>~/.bashrc`, commands after a heredoc, `cp -t/etc x`, or `rm build/*/../../../x`.

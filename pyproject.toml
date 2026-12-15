@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "teotl"
-version = "0.5.2"
-description = "Autonomous agent framework with a planner-worker architecture, built-in guardrails, and multi-provider support (Claude, GPT, Gemini, Ollama)."
+version = "0.6.0"
+description = "A Python agent framework and safety layer for agents with a shell: every command is judged before it runs, with snapshots, an audit log and cost limits. Works with Claude, GPT, Gemini and Ollama, and as a check for Claude Code and FreeHand."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"

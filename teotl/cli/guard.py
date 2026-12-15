@@ -58,3 +58,22 @@ def claude_code(policy: str, ask: str) -> None:
     if err:
         click.echo(err, err=True)
     sys.exit(code)
+
+
+@guard.command("freehand")
+@_POLICY
+@click.option(
+    "--block",
+    type=click.Choice(["critical", "high", "medium"]),
+    default="critical",
+    show_default=True,
+    help="The lowest risk to refuse (FreeHand can't ask you first)",
+)
+def freehand(policy: str, block: str) -> None:
+    """A pre_bash hook for FreeHand: reads the event on stdin."""
+    from teotl.guard import run_freehand_hook
+
+    code, reason = run_freehand_hook(sys.stdin.read(), policy=_policy(policy), block=block)
+    if reason:
+        click.echo(reason, err=True)
+    sys.exit(code)

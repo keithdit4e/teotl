@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- **`teotl.guard`**: the guardrails on their own, for agents built with something else. `Guard().check_command(...)` gives allow, ask or block with a reason; `teotl guard check` does it from a shell, and `teotl guard claude-code` is a Claude Code `PreToolUse` hook that only ever makes it stricter and blocks if it can't check a call.
+- **`teotl.guard`**: the guardrails on their own, for agents built with something else. `Guard().check_command(...)` gives allow, ask or block with a reason; `teotl guard check` does it from a shell, `teotl guard claude-code` is a Claude Code `PreToolUse` hook that only ever makes it stricter and blocks if it can't check a call, and `teotl guard freehand` is a `pre_bash` hook for [FreeHand](https://github.com/microsoft/FreeHand), which refuses what Teotl blocks.
 
 ## [0.5.2] - 2026-12-13
 

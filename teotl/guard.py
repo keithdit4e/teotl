@@ -7,7 +7,7 @@
     verdict.reason     # what to tell the model or the person
 
 `claude_code_hook` applies the same checks to Claude Code's tool calls (`teotl guard
-claude-code`).
+claude-code`), and `freehand_hook` to FreeHand's commands (`teotl guard freehand`).
 """
 
 from __future__ import annotations
@@ -154,3 +154,56 @@ def run_claude_code_hook(text: str, **settings: Any) -> tuple[int, str, str]:
     except Exception as e:
         return 2, "", f"Teotl couldn't check this call, so it was blocked: {e!r}"
     return 0, json.dumps(answer) if answer else "", ""
+
+
+# ---------------------------------------------------------------------------
+# FreeHand
+# ---------------------------------------------------------------------------
+
+_BLOCK_LEVELS = {
+    "critical": (),
+    "high": _ASK_LEVELS["high"],
+    "medium": _ASK_LEVELS["medium"],
+}
+
+
+def freehand_hook(
+    event: dict[str, Any], *, policy: str | Policy | Path = "standard", block: str = "critical"
+) -> str | None:
+    """Why a FreeHand `pre_bash` event's command should be refused, or None to let it run.
+
+    FreeHand never asks a person, so nothing can wait for approval: the policy's
+    blocks are refused, and so are commands that would ask first at `block` risk
+    or above ("high" or "medium"; "critical" refuses only what the policy blocks).
+    Deleting inside the folder FreeHand works in isn't blocked.
+    """
+    command = event["command"]
+    if not isinstance(command, str):
+        raise TypeError("the event's command isn't text")
+    verdict = Guard(policy, workspace=[event.get("cwd") or "."]).check_command(command)
+    if verdict.decision == "block":
+        return f"Teotl blocked this command: {verdict.reason}"
+    if verdict.decision == "ask" and verdict.risk in _BLOCK_LEVELS[block]:
+        return f"Teotl blocked this command, which needs a person's approval: {verdict.reason}"
+    return None
+
+
+def run_freehand_hook(text: str, **settings: Any) -> tuple[int, str]:
+    """(exit code, reason) for a FreeHand `pre_bash` event given as JSON text.
+
+    FreeHand refuses the command when the hook exits with anything but 0, and
+    shows the model what it printed. Any error here refuses it too.
+    """
+    try:
+        event = json.loads(text)
+        # FreeHand starts the hook where commands run. The event's own folder can be
+        # one that doesn't exist here (headless runs report "/app"), so it counts
+        # only when it does.
+        cwd = event.get("cwd")
+        if isinstance(cwd, str) and os.path.isdir(cwd):
+            os.chdir(cwd)
+        event["cwd"] = os.getcwd()
+        reason = freehand_hook(event, **settings)
+    except Exception as e:
+        return 2, f"Teotl couldn't check this command, so it was blocked: {e!r}"
+    return (2, reason) if reason else (0, "")

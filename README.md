@@ -224,6 +224,14 @@ verdict.reason    # what to tell the model or the person
 
 It blocks critical commands and denied paths such as `~/.ssh`, and asks you about high-risk commands (`--ask medium` asks about more, `--ask never` only blocks). It never approves anything, so your own Claude Code permissions still apply. `"onFailure": "block"` matters: otherwise Claude Code lets a call through when a hook can't start or times out. It needs Claude Code 2.1.295 or later.
 
+**FreeHand:** add this to `~/.freehand/config.json`:
+
+```json
+{"hooks": {"pre_bash": [{"command": "teotl guard freehand", "timeout_s": 10}]}}
+```
+
+FreeHand never asks before running a command, so nothing can wait for your approval: the hook refuses what Teotl blocks (`--block high` also refuses high-risk commands, `--block medium` more), and the model is told why. FreeHand refuses a command if the hook fails or times out. Deleting inside the project folder isn't blocked; use a container for that, as [FreeHand recommends](https://github.com/microsoft/FreeHand/blob/main/docs/container.md).
+
 ## Your own skills and tools
 
 Teotl is built to be extended. Add **tools** (Python functions the model can call) and **skills** (instructions, plus optional scripts, that teach the model how to do a task). They work with every provider: Claude, OpenAI, Gemini, and Ollama (with a model that supports tool calling).

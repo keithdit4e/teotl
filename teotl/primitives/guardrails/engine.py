@@ -124,22 +124,8 @@ class GuardrailEngine:
         """
         tool_call: ToolCall = event.data
 
-        # 1. Classify the action
-        action = classify(tool_call, tool_risk=self.tool_risk)
-        if self.mcp_on_host and self._mcp_server(tool_call) in self.mcp_on_host:
-            action.details["runs_on"] = "host"
-
-        # 2. Check policy, then the agent's own rules. A block rule blocks anything;
-        #    an allow rule only lifts "ask first" to "allow" (it can't unblock).
-        decision = self.policy.decide(action)
-        rule = self._rule_decision(tool_call, action)
-        if rule == Decision.BLOCK:
-            decision = Decision.BLOCK
-        elif rule == Decision.ALLOW and decision == Decision.CONFIRM:
-            decision = Decision.ALLOW
-
-        if decision == Decision.BLOCK and rule != Decision.BLOCK:
-            decision = self._workspace_delete_decision(tool_call, action, decision)
+        # 1-2. Classify the action, check the policy and the agent's own rules
+        action, decision, rule = self.judge(tool_call)
 
         # MCP tools the inventory blocks, or holds because they are new or changed:
         # a held tool always asks first; allow rules and trust don't apply to it
@@ -216,6 +202,29 @@ class GuardrailEngine:
         # Allow
         self.audit.log(action, "allowed")
         return EventResult(data=tool_call, blocked=False)
+
+    def judge(self, tool_call: ToolCall) -> tuple[Action, Decision, Decision | None]:
+        """What the policy and the agent's rules say: (action, decision, the rule's part).
+
+        No one is asked, nothing is logged, and trust and MCP holds don't count.
+        """
+        # 1. Classify the action
+        action = classify(tool_call, tool_risk=self.tool_risk)
+        if self.mcp_on_host and self._mcp_server(tool_call) in self.mcp_on_host:
+            action.details["runs_on"] = "host"
+
+        # 2. Check policy, then the agent's own rules. A block rule blocks anything;
+        #    an allow rule only lifts "ask first" to "allow" (it can't unblock).
+        decision = self.policy.decide(action)
+        rule = self._rule_decision(tool_call, action)
+        if rule == Decision.BLOCK:
+            decision = Decision.BLOCK
+        elif rule == Decision.ALLOW and decision == Decision.CONFIRM:
+            decision = Decision.ALLOW
+
+        if decision == Decision.BLOCK and rule != Decision.BLOCK:
+            decision = self._workspace_delete_decision(tool_call, action, decision)
+        return action, decision, rule
 
     def _rule_decision(self, tool_call: ToolCall, action: Action) -> Decision | None:
         """The agent's own allow/block rules for this call, if any match."""

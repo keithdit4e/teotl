@@ -5,6 +5,7 @@ import sys
 import click
 
 from teotl import __version__
+from teotl.cli.guard import guard
 from teotl.cli.mcp import mcp
 from teotl.cli.memory import memory
 from teotl.cli.security import main as security_main
@@ -119,6 +120,7 @@ def demo(save_svg: str | None):
 
 main.add_command(memory)
 main.add_command(mcp)
+main.add_command(guard)
 
 from teotl.cli.sandbox import sandbox  # noqa: E402
 

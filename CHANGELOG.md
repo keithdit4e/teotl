@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Prompt caching with Claude.** An agent sends the whole conversation again on every call; `AnthropicProvider` now marks it for caching, so the repeated part costs a tenth of the input price (writing it the first time costs a quarter more). Cost reports price cached tokens accordingly, and `Response.cached_input_tokens` says how many were read from the cache. `AnthropicProvider(cache=False)` turns it off.
+- **Long command output is shortened.** The bash tool used to keep up to 1 MB of output, which stayed in the conversation and was sent again with every later call. The model now sees at most 30,000 characters (the start and the end, where errors usually are), with a note on what was cut; the whole output is saved to a private file it can read. `BashTool(max_output_chars=...)` changes the limit.
+
 ## [0.6.0] - 2026-12-14
 
 ### Added

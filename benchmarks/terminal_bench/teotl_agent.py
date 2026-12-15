@@ -267,17 +267,30 @@ class TeotlAgent(BaseAgent):
         )
 
         # Count usage as it happens, so a run that times out still reports it
-        usage = {"input": 0, "output": 0, "cost": 0.0}
+        usage = {
+            "input": 0,
+            "output": 0,
+            "cost": 0.0,
+            "calls": 0,
+            "cache_read": 0,
+            "cache_write": 0,
+        }
         complete = agent.provider.complete
 
         async def counted(**kwargs: Any) -> Any:
             result = await complete(**kwargs)
             got = result.usage or {}
-            usage["input"] += got.get("input_tokens", 0) or 0
-            usage["output"] += got.get("output_tokens", 0) or 0
-            usage["cost"] += agent._call_cost(
-                got.get("input_tokens", 0) or 0, got.get("output_tokens", 0) or 0
-            )
+            fresh = got.get("input_tokens", 0) or 0
+            read = got.get("cache_read_input_tokens", 0) or 0
+            write = got.get("cache_creation_input_tokens", 0) or 0
+            out = got.get("output_tokens", 0) or 0
+            usage["calls"] += 1
+            usage["input"] += fresh + read + write
+            usage["cache_read"] += read
+            usage["cache_write"] += write
+            usage["output"] += out
+            # Cache reads cost 0.1x the input price, cache writes 1.25x
+            usage["cost"] += agent._call_cost(fresh + 0.1 * read + 1.25 * write, out)
             return result
 
         agent.provider.complete = counted
@@ -349,7 +362,10 @@ class TeotlAgent(BaseAgent):
             "blocked": stopped,
             "auto_approved": [call.args for call in response.auto_approved] if response else [],
             "final_text": response.text[:2000] if response else "",
+            "model_calls": usage["calls"],
             "input_tokens": usage["input"],
+            "cache_read_tokens": usage["cache_read"],
+            "cache_write_tokens": usage["cache_write"],
             "output_tokens": usage["output"],
             "cost_usd": usage["cost"],
         }

@@ -113,6 +113,10 @@ class BashTool:
         self.max_output_size = max_output_size
         self.os_sandbox = os_sandbox
         self.runner = runner
+        # Agent(background_after=...): an async function (command) -> (exit code or
+        # None, output) that runs the command as a job and hands it off to the
+        # background if it runs long (teotl/core/tools/jobs.py, Jobs.hand_off)
+        self.handoff: Any = None
         self.workdir = workdir
 
         logger.info(
@@ -181,6 +185,8 @@ class BashTool:
             logger.error(f"Unsafe command blocked: {reason}")
             return f"Error: Unsafe command blocked: {reason}"
 
+        if self.handoff is not None and not env:
+            return await self._run_with_handoff(command, working_dir)
         if self.runner is not None:
             return await self._run_elsewhere(command, working_dir, timeout or self.timeout)
 
@@ -319,6 +325,19 @@ class BashTool:
         finally:
             if prepared is not None:
                 prepared.cleanup()
+
+    async def _run_with_handoff(self, command: str, working_dir: Any) -> str:
+        """Run as a job: the output if it ends in time, else a note naming the job."""
+        script = f"cd {shlex.quote(str(working_dir))} && {command}" if working_dir else command
+        try:
+            code, output = await self.handoff(script)
+        except Exception as e:
+            return f"Error: Command execution failed: {type(e).__name__}: {e}"
+        if code is None:
+            return output
+        if len(output) > self.max_output_size:
+            output = output[: self.max_output_size] + "\n...(truncated)"
+        return str(BashResult(stdout=output, stderr="", return_code=code, command=command))
 
     async def _run_elsewhere(self, command: str, working_dir: Any, timeout: int) -> str:
         """Run through the runner, where the agent's commands run, with a time limit there."""

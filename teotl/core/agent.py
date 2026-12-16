@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import logging
 import re
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 import ulid
@@ -231,6 +232,11 @@ class Agent:
         # (teotl/core/tools/compact.py). True for the built-in extras, or a list of
         # tool names to offer this way
         compact_tools: bool | list[str] = False,
+        # A harness rule for slow commands: every bash command runs as a background
+        # job, and one still running after this many seconds is left running while the
+        # agent gets its output so far and the job's name (turns jobs on; needs
+        # runner= or sandbox="off", since jobs don't run in the OS sandbox)
+        background_after: int | None = None,
         # Tools from MCP servers (see teotl/primitives/integrations/mcp_bridge.py)
         mcp_servers: Any = None,
         mcp_mode: str = "compact",
@@ -255,6 +261,7 @@ class Agent:
             path=session_dir / f"{ulid.new().str}.jsonl" if session_dir else None
         )
         self._tools: list[ToolDefinition] = tools or []
+        self._bash_tool: Any = None
         self._finish_checks: list[Callable] = []
         self._run_end_hooks: list[Callable] = []
         self._tool_handlers: dict[str, Callable] = {}
@@ -303,11 +310,22 @@ class Agent:
 
             EditTool(run=runner, cwd=workdir).attach(self)
         self.jobs = None
+        if background_after is not None:
+            if background_after < 1:
+                raise ValueError("background_after must be at least 1 second")
+            if self.runner is None and self.os_sandbox.mode != "off":
+                raise ValueError(
+                    "background_after runs commands as jobs, which don't use the OS "
+                    "sandbox: use it with runner=... or sandbox='off'"
+                )
+            jobs = jobs or True
         if jobs:
             from teotl.core.tools.jobs import Jobs
 
             self.jobs = jobs if isinstance(jobs, Jobs) else Jobs(**self._where())
             self.jobs.attach(self)
+            if background_after is not None and self._bash_tool is not None:
+                self._bash_tool.handoff = partial(self.jobs.hand_off, after=background_after)
         self.terminals = None
         if terminals:
             from teotl.core.tools.terminals import Terminals
@@ -693,6 +711,7 @@ class Agent:
             from teotl.core.tools.bash import create_bash_tool
 
             bash_tool = create_bash_tool(self)
+            self._bash_tool = bash_tool
             tool_def = bash_tool.get_tool_definition()
 
             self.register_tool(

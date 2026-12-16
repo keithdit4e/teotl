@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`Agent(compact_tools=True)`**: the optional features' tools (snapshots, `edit_file`, jobs, terminals, `view_image`, `python`) are offered through two small tools, `more_tools` (lists them one line each, or shows one tool's arguments) and `use_tool` (runs one), instead of sending every schema on every call. With every feature on, that is about 2,000 fewer tokens per call (3,381 to 1,359 in the Terminal-Bench setup). The tool list stays the same for the whole run, so prompt caching keeps working. Guardrails, snapshots and audit see the real tool that runs. Pass a list of names to offer other tools this way.
+
 ## [0.6.0] - 2026-12-14
 
 ### Added

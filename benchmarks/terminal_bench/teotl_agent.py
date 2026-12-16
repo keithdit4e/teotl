@@ -38,6 +38,9 @@ Agent options (--ak key=value):
     python_session  "off" (default) or "on": a python tool whose code runs in a Python
                 session that stays open in the container, so variables persist between
                 calls (teotl.core.tools.python_session)
+    compact_tools  "off" (default) or "on": offer the tools above through more_tools /
+                use_tool instead of sending every schema on every call
+                (teotl.core.tools.compact)
 
 These are harness changes, not prompt tips: the copies, the report and the edit
 rules apply whether or not the model thinks to.
@@ -129,6 +132,7 @@ class TeotlAgent(BaseAgent):
         self.image_tool: Any = None
         self.python_session = _on_off(kwargs.pop("python_session", "off"), "python_session")
         self.python_tool: Any = None
+        self.compact_tools = _on_off(kwargs.pop("compact_tools", "off"), "compact_tools")
         if self.finish_report == "on":
             self.snapshots = "on"  # the diff is against the start snapshot
         self.report: Any = None
@@ -168,6 +172,7 @@ class TeotlAgent(BaseAgent):
             safe_zone=WORKSPACE,
             sandbox="off",  # commands run in the task container, not on this machine
             session_dir=self.logs_dir,
+            compact_tools=self.compact_tools == "on",
         )
         if self.guardrails == "off" and agent.guardrails is not None:
             agent.events.off("tool_call", agent.guardrails.evaluate)
@@ -333,6 +338,7 @@ class TeotlAgent(BaseAgent):
             "view_image": self.view_image,
             "images_viewed": self.image_tool.viewed if self.image_tool else [],
             "python_session": self.python_session,
+            "compact_tools": self.compact_tools,
             "python_calls": self.python_tool.summary() if self.python_tool else {},
             "snapshots_taken": [
                 {"path": c.path, "before": c.reason}

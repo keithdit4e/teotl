@@ -226,6 +226,11 @@ class Agent:
         # variables persist (teotl/core/tools/python_session.py). True, or a
         # PythonSession object
         python_session: bool | Any = False,
+        # Offer the optional features' tools through two small tools, more_tools and
+        # use_tool, instead of sending every schema on every call
+        # (teotl/core/tools/compact.py). True for the built-in extras, or a list of
+        # tool names to offer this way
+        compact_tools: bool | list[str] = False,
         # Tools from MCP servers (see teotl/primitives/integrations/mcp_bridge.py)
         mcp_servers: Any = None,
         mcp_mode: str = "compact",
@@ -329,6 +334,18 @@ class Agent:
                 else PythonSession(**self._where())
             )
             self.python_session.attach(self)
+        from teotl.core.tools import compact as _compact
+
+        if compact_tools is True:
+            self.compact_tools: set[str] = set(_compact.EXTRA_TOOLS)
+        elif compact_tools:
+            self.compact_tools = set(compact_tools)
+        else:
+            self.compact_tools = set()
+        if self.compact_tools:
+            self._tool_handlers[_compact.MORE_TOOLS] = lambda name=None: _compact.describe(
+                self._hidden_tools(), name
+            )
 
         # Harness components (optional, for production safety)
         self.cost_tracker = cost_tracker
@@ -817,7 +834,7 @@ class Agent:
             result = await self.provider.complete(
                 system=system_prompt,
                 messages=messages,
-                tools=self._tools if self._tools else None,
+                tools=self._visible_tools() or None,
             )
 
             # Cost: price this call from the model catalog and add it to the run totals
@@ -911,6 +928,7 @@ class Agent:
             # Process tool calls and collect results
             tool_result_content = []
             for tool_call in result.tool_calls:
+                tool_call = self._unwrap_tool_call(tool_call)
                 all_tool_calls.append(tool_call)
                 tool_result = await self._handle_tool_call(tool_call, ui=ui)
                 all_tool_results.append(tool_result)
@@ -1218,6 +1236,29 @@ class Agent:
         self._tool_handlers[name] = handler
         if self.guardrails is not None:
             self.guardrails.set_tool_risk(name, risk)
+
+    def _hidden_tools(self) -> dict[str, ToolDefinition]:
+        """Registered tools offered through more_tools / use_tool."""
+        return {t.name: t for t in self._tools if t.name in self.compact_tools}
+
+    def _visible_tools(self) -> list[ToolDefinition]:
+        """The tool definitions sent to the model."""
+        hidden = self._hidden_tools()
+        if not hidden:
+            return list(self._tools)
+        from teotl.core.tools import compact as _compact
+
+        shown = [t for t in self._tools if t.name not in hidden]
+        return shown + _compact.definitions(list(hidden.values()))
+
+    def _unwrap_tool_call(self, tool_call: ToolCall) -> ToolCall:
+        """A use_tool call as the real tool's call (unchanged if it isn't one, or is invalid)."""
+        if not self.compact_tools or tool_call.name != "use_tool":
+            return tool_call
+        from teotl.core.tools import compact as _compact
+
+        real = _compact.unwrap(tool_call, self._hidden_tools())
+        return real if isinstance(real, ToolCall) else tool_call
 
     def register_command(self, name: str, handler: Callable) -> None:
         """Register a slash command (e.g., /undo, /memory)."""
@@ -1615,6 +1656,14 @@ class Agent:
 
     async def _handle_tool_call(self, tool_call: ToolCall, *, ui: UI) -> ToolResult:
         """Process a single tool call through the event system."""
+        # use_tool(name, args) becomes a call of the real tool, so guardrails,
+        # snapshots and audit judge the tool that actually runs
+        tool_call = self._unwrap_tool_call(tool_call)
+        if tool_call.name == "use_tool" and self.compact_tools:
+            from teotl.core.tools import compact as _compact
+
+            problem = _compact.unwrap(tool_call, self._hidden_tools())
+            return ToolResult(call_id=tool_call.id, error=str(problem), is_error=True)
 
         # 1. Emit tool_call event (guardrails hook here)
         event_result = await self.events.emit("tool_call", tool_call, ui=ui)

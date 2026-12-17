@@ -30,6 +30,9 @@ Agent options (--ak key=value):
     jobs        "off" (default) or "on": start_job / job_status / wait_job / stop_job
                 for long commands, run in the background in the container
                 (teotl.core.tools.jobs)
+    background_after  seconds (default 0 = off): run every bash command as a job, and
+                leave one still running after this long in the background, giving the
+                agent its output so far and the job's name (Jobs.hand_off; turns jobs on)
     terminals   "off" (default) or "on": terminal_open / terminal_send / terminal_read /
                 terminal_close, sessions that stay open in the container for
                 interactive programs (teotl.core.tools.terminals). No password typing.
@@ -126,6 +129,11 @@ class TeotlAgent(BaseAgent):
         self.edit_tool = _on_off(kwargs.pop("edit_tool", "off"), "edit_tool")
         self.jobs = _on_off(kwargs.pop("jobs", "off"), "jobs")
         self.job_tools: Any = None
+        self.background_after = int(kwargs.pop("background_after", 0))
+        if self.background_after < 0:
+            raise ValueError("background_after must be 0 (off) or a number of seconds")
+        if self.background_after:
+            self.jobs = "on"
         self.terminals = _on_off(kwargs.pop("terminals", "off"), "terminals")
         self.terminal_tools: Any = None
         self.view_image = _on_off(kwargs.pop("view_image", "off"), "view_image")
@@ -254,6 +262,12 @@ class TeotlAgent(BaseAgent):
         agent = self.build_agent(environment)
 
         async def bash(command: str) -> str:
+            if self.background_after and self.job_tools is not None:
+                code, out = await self.job_tools.hand_off(command, self.background_after)
+                commands.append({"command": command, "exit": code})
+                if code is None:  # still running: the note names the job
+                    return truncate(out)
+                return f"{truncate(out)}\n[exit code {code}]"
             result = await environment.exec(command, timeout_sec=COMMAND_TIMEOUT)
             out = (result.stdout or "") + (result.stderr or "")
             commands.append({"command": command, "exit": result.return_code})
@@ -346,6 +360,8 @@ class TeotlAgent(BaseAgent):
             "edits": sum(1 for call in calls if call.name == "edit_file"),
             "jobs": self.jobs,
             "jobs_started": self.job_tools.summary() if self.job_tools else [],
+            "background_after": self.background_after,
+            "commands_handed_off": self.job_tools.handed_off if self.job_tools else 0,
             "terminals": self.terminals,
             "terminal_sessions": self.terminal_tools.summary() if self.terminal_tools else [],
             "view_image": self.view_image,

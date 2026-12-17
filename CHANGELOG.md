@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`Agent(background_after=60)`**: a harness rule for slow commands. Every bash command runs as a job; one still running after 60 seconds is left running in the background, and the agent gets its output so far and the job's name, so a slow build or a `sleep 240` doesn't hold up the run. The agent checks it with `wait_job` / `job_status` (the note says how, also in compact mode). A quick command returns as before, about 0.25 s slower. Turns jobs on. Needs `runner=` or `sandbox="off"`, since jobs don't run in the OS sandbox. Benchmark adapter: `--ak background_after=60`.
 - **`Agent(compact_tools=True)`**: the optional features' tools (snapshots, `edit_file`, jobs, terminals, `view_image`, `python`) are offered through two small tools, `more_tools` (lists them one line each, or shows one tool's arguments) and `use_tool` (runs one), instead of sending every schema on every call. With every feature on, that is about 2,000 fewer tokens per call (3,381 to 1,359 in the Terminal-Bench setup). The tool list stays the same for the whole run, so prompt caching keeps working. Guardrails, snapshots and audit see the real tool that runs. Pass a list of names to offer other tools this way.
 
 ### Changed

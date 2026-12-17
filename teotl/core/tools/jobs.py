@@ -14,6 +14,11 @@ The harness enforces the limits: how many jobs run at once, how long each may ru
 (a job past its limit is stopped), jobs still running are listed when the agent says
 it's done, and every job is stopped when the run ends.
 
+With ``Agent(background_after=60)`` the harness applies a rule to every bash command:
+it runs as a job, and if it's still running after 60 seconds, the agent gets back its
+output so far and the job's name instead of waiting, so a slow build or a long
+`sleep` doesn't hold up the run (see ``Jobs.hand_off``).
+
 It runs commands on this machine by default, or wherever the agent's commands run when
 given a runner (the same kind snapshots use), so it works inside a container too.
 
@@ -65,6 +70,7 @@ class Job:
     exit_code: int | None = None
     stopped: str = ""  # why the harness or the agent stopped it
     ended: float | None = None
+    handed_off: bool = False  # a bash command the harness moved to the background
 
     @property
     def running(self) -> bool:
@@ -107,6 +113,9 @@ class Jobs:
         self.max_jobs = max_jobs
         self.max_seconds = max_seconds
         self.jobs: dict[str, Job] = {}
+        self.agent: Any = None
+        self.handed_off = 0  # bash commands moved to the background
+        self.foreground = 0  # bash commands that finished in time
 
     # -- tools --------------------------------------------------------------------------
 
@@ -126,6 +135,16 @@ class Jobs:
                 f"Error: {self.max_jobs} jobs are already running ({names}). Wait for one "
                 "or stop one first."
             )
+        job = await self._launch(name, command)
+        if isinstance(job, str):
+            return job
+        return (
+            f"Started job {name} (log: {job.log}). Check it with job_status or wait_job; "
+            f"it will be stopped after {_duration(self.max_seconds)}."
+        )
+
+    async def _launch(self, name: str, command: str) -> Job | str:
+        """Start a job; the Job, or an error message."""
         base = f"{self.store}/{name}"
         script = (
             (f"cd {shlex.quote(self.cwd)} || exit 1\n" if self.cwd else "")
@@ -148,10 +167,7 @@ class Jobs:
             return f"Error: couldn't start the job: {out[-300:]}"
         job = Job(name=name, command=command, pid=int(match.group(1)), log=base + ".log")
         self.jobs[name] = job
-        return (
-            f"Started job {name} (log: {job.log}). Check it with job_status or wait_job; "
-            f"it will be stopped after {_duration(self.max_seconds)}."
-        )
+        return job
 
     async def job_status(self, name: str = "", lines: int = TAIL_LINES) -> str:
         if not name:
@@ -173,13 +189,20 @@ class Jobs:
         if job.running:
             limit_left = max(0, self.max_seconds - job.seconds())
             seconds = max(1, min(int(seconds), MAX_WAIT, limit_left + 1))
-            exit_file = shlex.quote(job.log[: -len(".log")] + ".exit")
-            await self.run(
-                f"i=0; while [ $i -lt {seconds} ] && [ ! -f {exit_file} ] && "
-                f"kill -0 {job.pid} 2>/dev/null; do sleep 1; i=$((i+1)); done"
-            )
-            await self._refresh(job)
+            await self._wait(job, seconds)
         return await self._report(job, TAIL_LINES)
+
+    async def _wait(self, job: Job, seconds: int) -> None:
+        """Wait up to `seconds` for a job to end (checking every second where it runs)."""
+        exit_file = shlex.quote(job.log[: -len(".log")] + ".exit")
+        # Checks five times a second, so a quick command isn't held up a whole second
+        # (where `sleep` takes only whole seconds, it checks once a second)
+        await self.run(
+            f"i=0; while [ $i -lt {int(seconds) * 5} ] && [ ! -f {exit_file} ] && "
+            f"kill -0 {job.pid} 2>/dev/null; do "
+            "if sleep 0.2 2>/dev/null; then i=$((i+1)); else sleep 1; i=$((i+5)); fi; done"
+        )
+        await self._refresh(job)
 
     async def stop_job(self, name: str) -> str:
         job = self.jobs.get(name)
@@ -192,6 +215,61 @@ class Jobs:
         return f"Stopped job {name} after {job.seconds()}s."
 
     # -- harness rules ------------------------------------------------------------------
+
+    async def hand_off(self, command: str, after: int) -> tuple[int | None, str]:
+        """Run a bash command; if it's still running after `after` seconds, leave it running.
+
+        Returns (exit code, output) when it finished in time. Otherwise (None, a note
+        naming the background job, with its output so far): the agent goes on with
+        other work and checks the job with job_status or wait_job. When every job slot
+        is taken, the command runs in the foreground as usual.
+        """
+        await self._refresh()
+        if sum(j.running for j in self.jobs.values()) >= self.max_jobs:
+            prefix = f"cd {shlex.quote(self.cwd)} && " if self.cwd else ""
+            return await self.run(prefix + command)
+        n = 1
+        while f"cmd{n}" in self.jobs:
+            n += 1
+        name = f"cmd{n}"
+        job = await self._launch(name, command)
+        if isinstance(job, str):
+            return 1, job
+        await self._wait(job, after)
+        if job.running:
+            job.handed_off = True
+            self.handed_off += 1
+            tail = await self._report(job, TAIL_LINES)
+            return None, self._handoff_note(job, after, tail)
+        # Finished in time: the whole log is the command's output, and the job is
+        # forgotten (it was never a background job as far as the agent knows)
+        self.foreground += 1
+        q = shlex.quote
+        base = job.log[: -len(".log")]
+        _, output = await self.run(
+            f"cat {q(job.log)} 2>/dev/null; rm -f {q(base + '.log')} {q(base + '.sh')} "
+            f"{q(base + '.exit')}"
+        )
+        del self.jobs[name]
+        if job.exit_code is None:
+            output += f"\n({job.stopped})"
+        return (job.exit_code if job.exit_code is not None else 1), output
+
+    def _handoff_note(self, job: Job, after: int, tail: str) -> str:
+        compact = "wait_job" in getattr(self.agent, "compact_tools", ())
+
+        def call(tool: str) -> str:
+            if compact:
+                return f'use_tool(name="{tool}", args={{"name": "{job.name}"}})'
+            return f'{tool}(name="{job.name}")'
+
+        return (
+            f"Still running after {after} seconds, so the harness moved it to the "
+            f"background as job {job.name}. Its output so far:\n{tail}\n\n"
+            f"Do other work, or check it with {call('wait_job')} or {call('job_status')}; "
+            f"stop it with {call('stop_job')}. Don't run it again or wait with sleep. It "
+            f"will be stopped after {_duration(self.max_seconds)}."
+        )
 
     async def stop_all(self, reason: str = "the run ended") -> None:
         """Stop every running job (at the end of a run)."""
@@ -220,11 +298,13 @@ class Jobs:
                 "seconds": j.seconds(),
                 "exit_code": j.exit_code,
                 "stopped": j.stopped,
+                "handed_off": j.handed_off,
             }
             for j in self.jobs.values()
         ]
 
     def attach(self, agent: Any) -> None:
+        self.agent = agent
         agent.register_tool(
             "start_job",
             START_DESCRIPTION,

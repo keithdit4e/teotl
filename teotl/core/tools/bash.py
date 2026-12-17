@@ -90,6 +90,7 @@ class BashTool:
         working_dir: Path | None = None,
         timeout: int = 30,
         max_output_size: int = 1024 * 1024,  # 1MB
+        max_output_chars: int = 30_000,
         os_sandbox: Any | None = None,
         runner: Any | None = None,
         workdir: str | None = None,
@@ -101,6 +102,10 @@ class BashTool:
             working_dir: Default working directory (default: current dir)
             timeout: Command timeout in seconds (default: 30)
             max_output_size: Maximum output size in bytes (default: 1MB)
+            max_output_chars: The most output the model is shown. Output stays in the
+                conversation and is sent again with every later call, so longer output
+                loses its middle; the whole of it is saved to a file the model can read
+                (when commands run on this machine).
             os_sandbox: SandboxSettings: run commands inside an OS sandbox
             runner: Run commands somewhere else (a container, a VM): an async function
                 taking a shell command and returning (exit code, output). The OS
@@ -111,6 +116,7 @@ class BashTool:
         self.working_dir = working_dir or Path.cwd()
         self.timeout = timeout
         self.max_output_size = max_output_size
+        self.max_output_chars = max_output_chars
         self.os_sandbox = os_sandbox
         self.runner = runner
         # Agent(background_after=...): an async function (command) -> (exit code or
@@ -157,7 +163,36 @@ class BashTool:
 
         return True, ""
 
-    async def execute(
+    async def execute(self, command: str, *args: Any, **kwargs: Any) -> str:
+        """Execute bash command asynchronously, returning the result formatted for the
+        model, shortened to `max_output_chars` (see `_execute` for the arguments)."""
+        return self._fit(await self._execute(command, *args, **kwargs))
+
+    def _fit(self, text: str) -> str:
+        """Text over `max_output_chars` keeps its start and end (where errors usually
+        are), with a note on what was cut and where the whole of it is."""
+        limit = self.max_output_chars
+        if not limit or len(text) <= limit:
+            return text
+        where = "rerun the command with head, tail or grep, or send it to a file"
+        if self.runner is None:
+            try:
+                import tempfile
+
+                folder = Path(tempfile.gettempdir()) / "teotl-output"
+                folder.mkdir(exist_ok=True)
+                with tempfile.NamedTemporaryFile(
+                    "w", dir=folder, suffix=".txt", delete=False, encoding="utf-8"
+                ) as f:
+                    f.write(text)
+                where = f"the whole output is in {f.name}"
+            except OSError as e:
+                logger.warning(f"Couldn't save the full command output: {e}")
+        half = limit // 2
+        cut = len(text) - 2 * half
+        return f"{text[:half]}\n\n[... {cut:,} characters cut here; {where} ...]\n\n{text[-half:]}"
+
+    async def _execute(
         self,
         command: str,
         working_dir: Path | None = None,

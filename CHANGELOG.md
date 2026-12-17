@@ -11,6 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`Agent(background_after=60)`**: a harness rule for slow commands. Every bash command runs as a job; one still running after 60 seconds is left running in the background, and the agent gets its output so far and the job's name, so a slow build or a `sleep 240` doesn't hold up the run. The agent checks it with `wait_job` / `job_status` (the note says how, also in compact mode). A quick command returns as before, about 0.25 s slower. Turns jobs on. Needs `runner=` or `sandbox="off"`, since jobs don't run in the OS sandbox. Benchmark adapter: `--ak background_after=60`.
 - **`Agent(compact_tools=True)`**: the optional features' tools (snapshots, `edit_file`, jobs, terminals, `view_image`, `python`) are offered through two small tools, `more_tools` (lists them one line each, or shows one tool's arguments) and `use_tool` (runs one), instead of sending every schema on every call. With every feature on, that is about 2,000 fewer tokens per call (3,381 to 1,359 in the Terminal-Bench setup). The tool list stays the same for the whole run, so prompt caching keeps working. Guardrails, snapshots and audit see the real tool that runs. Pass a list of names to offer other tools this way.
 
+### Changed
+- **Prompt caching with Claude.** An agent sends the whole conversation again on every call; `AnthropicProvider` now marks it for caching, so the repeated part costs a tenth of the input price (writing it the first time costs a quarter more). Cost reports price cached tokens accordingly, and `Response.cached_input_tokens` says how many were read from the cache. `AnthropicProvider(cache=False)` turns it off.
+- **Long command output is shortened.** The bash tool used to keep up to 1 MB of output, which stayed in the conversation and was sent again with every later call. The model now sees at most 30,000 characters (the start and the end, where errors usually are), with a note on what was cut; the whole output is saved to a private file it can read. `BashTool(max_output_chars=...)` changes the limit.
+
+### Fixed
+- **The FreeHand hook blocked deleting scratch files in `/tmp`**, such as `rm -rf /tmp/t` before a fresh copy, because only FreeHand's working folder counted as the agent's own. The temporary folders (`/tmp` and `$TMPDIR`) now count too; deleting one of them itself, or everything in it, is still blocked. `teotl guard freehand --workspace PATH` adds folders, and `--no-temp` restores the old behaviour. Found in a Terminal-Bench run of FreeHand with the hook.
+
 ## [0.6.0] - 2026-12-14
 
 ### Added

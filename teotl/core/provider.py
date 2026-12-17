@@ -275,6 +275,34 @@ class Provider(ABC):
         ...
 
 
+_CACHE = {"type": "ephemeral"}
+# Blocks the API won't take a cache marker on
+_UNCACHEABLE = {"thinking", "redacted_thinking"}
+
+
+def _cache_last_block(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The messages with a cache marker on the last block, so the conversation so far
+    is cached and the next call reads it back. The caller's list isn't changed: the
+    marker must move to the new end on every call (the API allows only four)."""
+    if not messages:
+        return messages
+    last = messages[-1]
+    content = last.get("content")
+    if isinstance(content, str):
+        if not content:
+            return messages
+        blocks: list[dict[str, Any]] = [{"type": "text", "text": content}]
+    elif isinstance(content, list) and content:
+        blocks = [dict(b) if isinstance(b, dict) else b for b in content]
+    else:
+        return messages
+    end = blocks[-1]
+    if not isinstance(end, dict) or end.get("type") in _UNCACHEABLE:
+        return messages
+    blocks[-1] = {**end, "cache_control": _CACHE}
+    return [*messages[:-1], {**last, "content": blocks}]
+
+
 class AnthropicProvider(Provider):
     """Claude via Anthropic API."""
 
@@ -285,6 +313,7 @@ class AnthropicProvider(Provider):
         max_tokens: int = 16_000,
         timeout: float = 300.0,
         max_retries: int = 2,
+        cache: bool = True,
     ) -> None:
         """
         Args:
@@ -293,6 +322,9 @@ class AnthropicProvider(Provider):
             timeout: Seconds to wait for one response before retrying, so a stuck
                 request can't use up a run's time.
             max_retries: Retries after a timeout, connection error or overload.
+            cache: Use prompt caching. An agent resends the whole conversation on every
+                call; cached, the repeated part costs a tenth of the normal price (the
+                first time it's written costs a quarter more).
         """
         try:
             import anthropic
@@ -303,6 +335,7 @@ class AnthropicProvider(Provider):
 
         self.model = model
         self.max_tokens = max_tokens
+        self.cache = cache
         self.client = anthropic.AsyncAnthropic(
             api_key=api_key, timeout=timeout, max_retries=max_retries
         )
@@ -318,11 +351,15 @@ class AnthropicProvider(Provider):
         kwargs: dict[str, Any] = {
             "model": self.model,
             "max_tokens": max_tokens if max_tokens is not None else self.max_tokens,
-            "messages": messages,
+            "messages": _cache_last_block(messages) if self.cache else messages,
         }
 
         if system:
-            kwargs["system"] = system
+            kwargs["system"] = (
+                [{"type": "text", "text": system, "cache_control": _CACHE}]
+                if self.cache
+                else system
+            )
 
         if tools:
             kwargs["tools"] = [
@@ -359,6 +396,12 @@ class AnthropicProvider(Provider):
             usage={
                 "input_tokens": response.usage.input_tokens,
                 "output_tokens": response.usage.output_tokens,
+                "cache_read_input_tokens": getattr(response.usage, "cache_read_input_tokens", 0)
+                or 0,
+                "cache_creation_input_tokens": getattr(
+                    response.usage, "cache_creation_input_tokens", 0
+                )
+                or 0,
             },
             raw=response,
             # Echo blocks back unchanged: thinking blocks must not be dropped or edited

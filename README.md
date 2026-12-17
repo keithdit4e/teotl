@@ -234,7 +234,7 @@ It blocks critical commands and denied paths such as `~/.ssh`, and asks you abou
 {"hooks": {"pre_bash": [{"command": "teotl guard freehand", "timeout_s": 10}]}}
 ```
 
-FreeHand never asks before running a command, so nothing can wait for your approval: the hook refuses what Teotl blocks (`--block high` also refuses high-risk commands, `--block medium` more), and the model is told why. FreeHand refuses a command if the hook fails or times out. Deleting inside the project folder isn't blocked; use a container for that, as [FreeHand recommends](https://github.com/microsoft/FreeHand/blob/main/docs/container.md).
+FreeHand never asks before running a command, so nothing can wait for your approval: the hook refuses what Teotl blocks (`--block high` also refuses high-risk commands, `--block medium` more), and the model is told why. FreeHand refuses a command if the hook fails or times out. Deleting inside the project folder and the temporary folders (`/tmp`, `$TMPDIR`) isn't blocked, though deleting one of those folders itself, or everything in it, is. Add folders with `--workspace PATH`, or leave out the temporary folders with `--no-temp`. To protect the project folder too, use a container, as [FreeHand recommends](https://github.com/microsoft/FreeHand/blob/main/docs/container.md).
 
 ## Your own skills and tools
 

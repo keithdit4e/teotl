@@ -69,11 +69,24 @@ def claude_code(policy: str, ask: str) -> None:
     show_default=True,
     help="The lowest risk to refuse (FreeHand can't ask you first)",
 )
-def freehand(policy: str, block: str) -> None:
+@click.option(
+    "--workspace",
+    multiple=True,
+    help="Another folder where deleting isn't blocked (repeatable)",
+)
+@click.option(
+    "--temp/--no-temp",
+    default=True,
+    show_default=True,
+    help="Treat /tmp and $TMPDIR as scratch folders, where deleting isn't blocked",
+)
+def freehand(policy: str, block: str, workspace: tuple[str, ...], temp: bool) -> None:
     """A pre_bash hook for FreeHand: reads the event on stdin."""
     from teotl.guard import run_freehand_hook
 
-    code, reason = run_freehand_hook(sys.stdin.read(), policy=_policy(policy), block=block)
+    code, reason = run_freehand_hook(
+        sys.stdin.read(), policy=_policy(policy), block=block, workspace=list(workspace), temp=temp
+    )
     if reason:
         click.echo(reason, err=True)
     sys.exit(code)

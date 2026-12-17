@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **The FreeHand hook blocked deleting scratch files in `/tmp`**, such as `rm -rf /tmp/t` before a fresh copy, because only FreeHand's working folder counted as the agent's own. The temporary folders (`/tmp` and `$TMPDIR`) now count too; deleting one of them itself, or everything in it, is still blocked. `teotl guard freehand --workspace PATH` adds folders, and `--no-temp` restores the old behaviour. Found in a Terminal-Bench run of FreeHand with the hook.
+
 ## [0.6.0] - 2026-12-14
 
 ### Added

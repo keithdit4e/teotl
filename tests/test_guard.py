@@ -120,6 +120,29 @@ def test_freehand_hook_settings(project):
     assert freehand(project, "cp a b", block="medium")[0] == 2
 
 
+@pytest.mark.parametrize(
+    "command,blocked",
+    [
+        ("rm -rf /tmp/t && mkdir -p /tmp/t", False),  # a scratch copy, seen in a benchmark run
+        ("rm -f /tmp/build.log", False),
+        ("rm -rf /tmp", True),  # the temporary folder itself
+        ("rm -rf /tmp/*", True),  # or everything in it
+        ("rm -rf /tmp/../etc", True),
+        ("rm -rf /opt/data", True),  # outside every folder
+    ],
+)
+def test_freehand_hook_temp_folders(project, command, blocked):
+    assert (freehand(project, command)[0] == 2) == blocked
+
+
+def test_freehand_hook_folder_settings(project):
+    assert freehand(project, "rm -rf /tmp/t", temp=False)[0] == 2
+    assert freehand(project, "rm -rf /opt/data/old", workspace=["/opt/data"])[0] == 0
+    assert freehand(project, "rm -rf /opt/data", workspace=["/opt/data"])[0] == 2
+    # A folder that would cover the home folder or the disk isn't taken
+    assert freehand(project, "rm -rf /opt/data", workspace=["/"])[0] == 2
+
+
 def test_the_freehand_hook_blocks_when_it_fails(project):
     for text in [
         "",
@@ -138,6 +161,11 @@ def test_freehand_cli(project):
     assert result.exit_code == 2 and "Teotl blocked" in result.output
     event = json.dumps({"event": "pre_bash", "cwd": str(project), "command": "ls"})
     assert run(main, ["guard", "freehand"], input=event).exit_code == 0
+    event = json.dumps({"event": "pre_bash", "cwd": str(project), "command": "rm -rf /tmp/t"})
+    assert run(main, ["guard", "freehand"], input=event).exit_code == 0
+    assert run(main, ["guard", "freehand", "--no-temp"], input=event).exit_code == 2
+    event = json.dumps({"event": "pre_bash", "cwd": str(project), "command": "rm -rf /opt/x/y"})
+    assert run(main, ["guard", "freehand", "--workspace", "/opt/x"], input=event).exit_code == 0
 
 
 def test_freehand_hook_where_the_folder_is_missing(project):

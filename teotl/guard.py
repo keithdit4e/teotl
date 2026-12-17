@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -167,20 +168,33 @@ _BLOCK_LEVELS = {
 }
 
 
+def _temp_folders() -> list[str]:
+    """The shared temporary folders: /tmp, and $TMPDIR where that's somewhere else."""
+    return list(dict.fromkeys(["/tmp", tempfile.gettempdir()]))
+
+
 def freehand_hook(
-    event: dict[str, Any], *, policy: str | Policy | Path = "standard", block: str = "critical"
+    event: dict[str, Any],
+    *,
+    policy: str | Policy | Path = "standard",
+    block: str = "critical",
+    workspace: list[str | Path] | None = None,
+    temp: bool = True,
 ) -> str | None:
     """Why a FreeHand `pre_bash` event's command should be refused, or None to let it run.
 
     FreeHand never asks a person, so nothing can wait for approval: the policy's
     blocks are refused, and so are commands that would ask first at `block` risk
     or above ("high" or "medium"; "critical" refuses only what the policy blocks).
-    Deleting inside the folder FreeHand works in isn't blocked.
+    Deleting inside the folder FreeHand works in isn't blocked, nor inside the
+    temporary folders (`temp`, for scratch copies and builds) or other `workspace`
+    folders. Deleting one of those folders itself, or everything in it, still is.
     """
     command = event["command"]
     if not isinstance(command, str):
         raise TypeError("the event's command isn't text")
-    verdict = Guard(policy, workspace=[event.get("cwd") or "."]).check_command(command)
+    folders = [event.get("cwd") or ".", *(workspace or []), *(_temp_folders() if temp else [])]
+    verdict = Guard(policy, workspace=folders).check_command(command)
     if verdict.decision == "block":
         return f"Teotl blocked this command: {verdict.reason}"
     if verdict.decision == "ask" and verdict.risk in _BLOCK_LEVELS[block]:

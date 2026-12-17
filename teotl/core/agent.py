@@ -796,6 +796,7 @@ class Agent:
         if self.guardrails is not None:
             self.guardrails.auto_approved.clear()
         run_input_tokens = 0
+        run_cached_tokens = 0
         run_output_tokens = 0
         run_cost = 0.0
         last_call_cost = 0.0
@@ -822,9 +823,17 @@ class Agent:
 
             # Cost: price this call from the model catalog and add it to the run totals
             usage = getattr(result, "usage", None) or {}
-            input_tokens = usage.get("input_tokens", 0) or 0
+            cache_read = usage.get("cache_read_input_tokens", 0) or 0
+            cache_write = usage.get("cache_creation_input_tokens", 0) or 0
             output_tokens = usage.get("output_tokens", 0) or 0
-            cost = self._call_cost(input_tokens, output_tokens)
+            # Every input token sent; with caching the API counts cached ones separately
+            input_tokens = (usage.get("input_tokens", 0) or 0) + cache_read + cache_write
+            # Cached reads cost a tenth of the input price, cache writes a quarter more
+            cost = self._call_cost(
+                input_tokens - cache_read - cache_write + 0.1 * cache_read + 1.25 * cache_write,
+                output_tokens,
+            )
+            run_cached_tokens += cache_read
             run_input_tokens += input_tokens
             run_output_tokens += output_tokens
             run_cost += cost
@@ -1006,10 +1015,11 @@ class Agent:
             tool_results=all_tool_results,
             input_tokens=run_input_tokens,
             output_tokens=run_output_tokens,
+            cached_input_tokens=run_cached_tokens,
             auto_approved=list(self.guardrails.auto_approved) if self.guardrails else [],
         )
 
-    def _call_cost(self, input_tokens: int, output_tokens: int) -> float:
+    def _call_cost(self, input_tokens: float, output_tokens: int) -> float:
         """USD cost of one model call, from the model catalog (0.0 if unknown)."""
         from teotl.core.models import provider_for
         from teotl.primitives.guardrails.rate_limiter import estimate_cost

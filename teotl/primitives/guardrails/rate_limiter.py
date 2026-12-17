@@ -266,7 +266,7 @@ class MultiUserRateLimiter:
 def estimate_cost(
     provider: str,
     model: str,
-    input_tokens: int,
+    input_tokens: float,
     output_tokens: int,
 ) -> float:
     """

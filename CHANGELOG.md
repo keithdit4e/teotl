@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- **Approving a custom or MCP tool now trusts only that exact call.** It used to trust the tool: after three approvals of a tool declared `risk="high"`, such as `send_email`, every later call ran without asking, whatever its arguments. Approvals now count per tool and arguments, as they already did for shell commands. Agents whose tools ask first will ask more often; to let a tool run without asking, declare it `risk="low"` or allow it in `rules={"tools": {...}}`.
+
 ## [0.6.1] - 2026-12-17
 
 ### Added

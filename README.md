@@ -164,7 +164,7 @@ Built-in protections include:
 - **Sensitive paths:** reading `~/.ssh`, `~/.aws` and Teotl's own credentials is blocked.
 - **Prompt-injection checks** on instructions and incoming messages.
 - **Per-agent rate and cost limits,** and a heartbeat that stops runaway loops.
-- **Fewer repeated questions:** a command you've approved three times in a session runs without asking again (that exact command).
+- **Fewer repeated questions:** a command or tool call you've approved three times in a session runs without asking again (that exact command, or that tool with those exact arguments).
 
 **When no one is watching** (headless runs, the planner-worker harness, the daemon), "ask first" actions are handled by the agent's `unattended` setting:
 - **`safe_zone` (the default):** file changes inside the agent's project folder are allowed, and anything else that would need confirmation is refused.

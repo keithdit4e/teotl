@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
@@ -24,8 +25,9 @@ class TrustTracker:
     """
     Tracks user approvals to reduce confirmation fatigue.
 
-    After a user approves the same type of action N times,
-    the tracker auto-approves similar future actions.
+    After a user approves the same action N times, the tracker auto-approves it.
+    For shell commands and tools that means the same command or arguments; for
+    file writes, the same folder.
 
     Trust is session-scoped by default (resets between sessions).
     Can optionally persist patterns across sessions.
@@ -69,11 +71,16 @@ class TrustTracker:
         Patterns are generalized to match similar actions:
         - "command:git push origin main" (a shell command: exactly that text, since
           `git push` says nothing about `git push --force`)
+        - 'tool:save_plan({"patient": "P1"})' (a custom or MCP tool: exactly those
+          arguments, since saving one record says nothing about another)
         - "write:~/projects" (write to a directory)
         - "network:api.github.com" (network access to a host)
         """
         if command := action.details.get("command"):
             return f"command:{command.strip()}"
+        if "args" in action.details:
+            args = json.dumps(action.details["args"], sort_keys=True, default=repr)
+            return f"tool:{action.target}({args})"
         if action.type.value == "execute":
             cmd = action.details.get("primary_command", action.target)
             return f"bash:{cmd}"

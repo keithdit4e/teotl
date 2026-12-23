@@ -674,6 +674,9 @@ Approvals are counted per pattern:
 - Shell commands: exactly the same command — `command:git push origin main`. Approving it
   says nothing about `git push --force` or the same program with other arguments. To allow a
   family of commands, write a rule (`rules={"commands": {"allow": [...]}}`).
+- Custom and MCP tools: exactly the same tool and arguments. Approving `save_plan` for one
+  patient says nothing about the next one. To let a tool run without asking, declare it
+  `risk="low"` or write a rule (`rules={"tools": {"save_plan": "allow"}}`).
 - Reads/writes: per parent directory — `write:/home/me/project`
 - Network: per host — `network:api.github.com`
 
